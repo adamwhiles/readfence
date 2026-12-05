@@ -217,13 +217,14 @@ jobs:
         shell: pwsh
         run: |
           $out = "target/x86_64-pc-windows-msvc/dist"
-          $hash = (Get-FileHash "$out/readfence.exe" -ErrorAction Stop).Hash
-          # cargo links readfence-<hash>.exe in its build folder (deps/, or
-          # build/readfence/<hash>/out/ in newer cargo) and copies or
-          # hard-links it to readfence.exe. Signing that copy keeps the
-          # signature if the second build copies it again.
-          $built = Get-ChildItem $out -Recurse -Filter 'readfence-*.exe' |
-            Where-Object { (Get-FileHash $_.FullName).Hash -eq $hash } |
+          $final = (Resolve-Path "$out/readfence.exe" -ErrorAction Stop).Path
+          $hash = (Get-FileHash $final).Hash
+          # cargo links the exe in its build folder (build/readfence/<hash>/out/
+          # since cargo 1.9x, deps/readfence-<hash>.exe before) and copies it to
+          # readfence.exe, again on every build even when nothing recompiles.
+          # Signing that copy is what makes the second build pack a signed exe.
+          $built = Get-ChildItem $out -Recurse -Include 'readfence.exe', 'readfence-*.exe' |
+            Where-Object { $_.FullName -ne $final -and (Get-FileHash $_.FullName).Hash -eq $hash } |
             Select-Object -First 1
           if (-not $built) { throw "cargo's copy of readfence.exe is not under $out" }
           Write-Host "to sign: $($built.FullName)"

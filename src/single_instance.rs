@@ -161,7 +161,6 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{hand_off_via, listen_via};
-    use std::path::PathBuf;
     use std::sync::mpsc;
     use std::time::Duration;
 
