@@ -3446,12 +3446,15 @@ dependencies = [
 
 [[package]]
 name = "readfence"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "dirs",
  "iced",
  "image",
  "lzma-rs",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "open",
  "pulldown-cmark",
  "rfd",

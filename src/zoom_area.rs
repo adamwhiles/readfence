@@ -12,6 +12,13 @@ use iced::{Element, Event, Length, Rectangle, Size, Vector, keyboard, mouse};
 /// Touchpads report pixel deltas; this many pixels count as one notch.
 const PIXELS_PER_STEP: f32 = 40.0;
 
+/// On macOS only a real mouse wheel zooms: trackpad scrolling carries on
+/// with momentum after the fingers lift, so holding ⌘ mid-scroll would
+/// zoom by accident. Elsewhere touchpads zoom too.
+fn zooms_with(delta: &mouse::ScrollDelta) -> bool {
+    !cfg!(target_os = "macos") || matches!(delta, mouse::ScrollDelta::Lines { .. })
+}
+
 pub fn zoom_area<'a>(
     content: impl Into<Element<'a, Message>>,
     on_zoom: fn(i32) -> Message,
@@ -95,7 +102,10 @@ impl Widget<Message, iced::Theme, iced::Renderer> for ZoomArea<'_> {
                     state.modifiers = *modifiers;
                 }
                 Event::Mouse(mouse::Event::WheelScrolled { delta })
-                    if (state.modifiers.control() || state.modifiers.command())
+                    // The platform command key: Cmd on macOS, where
+                    // Ctrl+scroll is the system's accessibility zoom.
+                    if state.modifiers.command()
+                        && zooms_with(delta)
                         && cursor.is_over(layout.bounds()) =>
                 {
                     let steps = match *delta {

@@ -12,6 +12,21 @@ pub struct RenderedBlock {
     pub text: String,
     pub content: text_editor::Content,
     pub spans: Vec<RenderedSpan>,
+    /// For list items: the bullet, number or task box, drawn in its own
+    /// column so wrapped lines hang under the text. `text` is the item's
+    /// text without it.
+    pub list: Option<ListMarker>,
+    /// The source line (from 0) the block starts on, so a reading position
+    /// carries over between the rendered and source views.
+    pub source_line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListMarker {
+    /// Nesting level, 0 for a top-level item.
+    pub depth: usize,
+    /// "•", "3.", "☑"; empty for a definition-list definition.
+    pub marker: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,15 +93,20 @@ pub enum ImageSource {
 
 fn resolve_image_source(url: &str, base_dir: &Path) -> ImageSource {
     if url.starts_with("http://") || url.starts_with("https://") {
-        ImageSource::Remote(url.to_string())
-    } else {
-        let path = Path::new(url.strip_prefix("file://").unwrap_or(url));
-        ImageSource::Local(if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            base_dir.join(path)
-        })
+        return ImageSource::Remote(url.to_string());
     }
+    // A local reference is a URL path: drop any query or fragment
+    // (`logo.svg#dark`, `chart.png?raw=true`) and decode escapes such as
+    // `%20` before looking for the file.
+    let reference = url.strip_prefix("file://").unwrap_or(url);
+    let reference = reference.split(['?', '#']).next().unwrap_or(reference);
+    let decoded = crate::links::percent_decode(reference);
+    let path = Path::new(&decoded);
+    ImageSource::Local(if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        base_dir.join(path)
+    })
 }
 
 impl RenderedBlock {
@@ -96,7 +116,48 @@ impl RenderedBlock {
             kind,
             text,
             spans,
+            list: None,
+            source_line: 0,
         }
+    }
+
+    /// The block as plain text, with a list item's marker and indentation
+    /// put back.
+    pub fn copy_text(&self) -> String {
+        self.with_marker(&self.text)
+    }
+
+    /// `selected` text from this block, with the list marker put back when
+    /// the selection starts at the beginning of the item.
+    pub fn copy_selection(&self, selected: &str) -> String {
+        let cursor = self.content.cursor();
+        let start = match cursor.selection {
+            Some(other)
+                if (other.line, other.column) < (cursor.position.line, cursor.position.column) =>
+            {
+                other
+            }
+            _ => cursor.position,
+        };
+        if start.line == 0 && start.column == 0 {
+            self.with_marker(selected)
+        } else {
+            selected.to_string()
+        }
+    }
+
+    fn with_marker(&self, body: &str) -> String {
+        let Some(list) = &self.list else {
+            return body.to_string();
+        };
+        let indent = "    ".repeat(list.depth);
+        let lead = if list.marker.is_empty() {
+            indent.clone()
+        } else {
+            format!("{indent}{} ", list.marker)
+        };
+        let hang = format!("\n{indent}  ");
+        format!("{lead}{}", body.replace('\n', &hang))
     }
 
     pub fn link_at_cursor(&self) -> Option<&str> {
@@ -318,7 +379,7 @@ pub fn selectable_text(blocks: &[RenderedBlock]) -> String {
         if let Some(kind) = previous_kind {
             text.push_str(copy_gap(kind, &block.kind));
         }
-        text.push_str(&block.text);
+        text.push_str(&block.copy_text());
         previous_kind = Some(&block.kind);
     }
 
@@ -326,8 +387,10 @@ pub fn selectable_text(blocks: &[RenderedBlock]) -> String {
 }
 
 pub fn rendered_blocks(markdown: &str, base_dir: &Path) -> Vec<RenderedBlock> {
-    let parser = Parser::new_ext(markdown, Options::all());
-    let mut blocks = Vec::new();
+    let parser = Parser::new_ext(markdown, Options::all()).into_offset_iter();
+    let line_starts = line_starts(markdown);
+    let mut block_start = 0usize;
+    let mut blocks: Vec<RenderedBlock> = Vec::new();
     let mut text = String::new();
     let mut spans: Vec<RenderedSpan> = Vec::new();
     let mut open_spans: Vec<(usize, SpanKind)> = Vec::new();
@@ -338,7 +401,25 @@ pub fn rendered_blocks(markdown: &str, base_dir: &Path) -> Vec<RenderedBlock> {
     let mut in_metadata = false;
     let mut open_images: Vec<(usize, String)> = Vec::new();
 
-    for event in parser {
+    for (event, range) in parser {
+        match &event {
+            Event::Start(
+                Tag::Heading { .. }
+                | Tag::CodeBlock(_)
+                | Tag::Item
+                | Tag::Table(_)
+                | Tag::BlockQuote(_)
+                | Tag::Image { .. },
+            )
+            | Event::Rule => block_start = range.start,
+            Event::Start(Tag::Paragraph)
+                if !matches!(current, CurrentBlock::ListItem | CurrentBlock::Table) =>
+            {
+                block_start = range.start;
+            }
+            _ => {}
+        }
+        let before = blocks.len();
         match event {
             Event::Start(Tag::MetadataBlock(_)) => in_metadata = true,
             Event::End(TagEnd::MetadataBlock(_)) => in_metadata = false,
@@ -360,13 +441,9 @@ pub fn rendered_blocks(markdown: &str, base_dir: &Path) -> Vec<RenderedBlock> {
                     push_text_block(&mut blocks, current.kind(), &mut text, &mut spans);
                     current = CurrentBlock::None;
                 }
-                // Separate multiple paragraphs inside one list item, aligning
-                // continuations under the item text rather than the marker.
-                CurrentBlock::ListItem => {
-                    text.push('\n');
-                    text.push_str(&"    ".repeat(lists.len().saturating_sub(1)));
-                    text.push_str("  ");
-                }
+                // Separate multiple paragraphs inside one list item; the
+                // marker column keeps continuations under the item text.
+                CurrentBlock::ListItem => text.push('\n'),
                 _ => {}
             },
             Event::Start(Tag::Heading { level, .. }) => {
@@ -686,11 +763,110 @@ pub fn rendered_blocks(markdown: &str, base_dir: &Path) -> Vec<RenderedBlock> {
             Event::Html(_) => {}
             Event::Start(_) | Event::End(_) => {}
         }
+        let line = line_of(&line_starts, block_start);
+        for block in &mut blocks[before..] {
+            block.source_line = line;
+        }
     }
 
+    let before = blocks.len();
     push_text_block(&mut blocks, current.kind(), &mut text, &mut spans);
+    let line = line_of(&line_starts, block_start);
+    for block in &mut blocks[before..] {
+        block.source_line = line;
+    }
 
     blocks
+}
+
+/// Byte offsets where each line of `text` starts.
+fn line_starts(text: &str) -> Vec<usize> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(index, _)| index + 1))
+        .collect()
+}
+
+/// The line (from 0) holding byte `offset`.
+fn line_of(starts: &[usize], offset: usize) -> usize {
+    starts
+        .partition_point(|&start| start <= offset)
+        .saturating_sub(1)
+}
+
+/// Light tinting for the source view: Markdown punctuation recedes, heading
+/// text and link text take the accent, code is dimmed. Only colours change,
+/// so the text keeps the layout the line numbers were measured for.
+pub fn source_spans(markdown: &str) -> Vec<RenderedSpan> {
+    let mut spans = Vec::new();
+    let mut push = |range: Range<usize>, kind: SpanKind| {
+        if range.start < range.end {
+            spans.push(RenderedSpan { range, kind });
+        }
+    };
+    let bytes = markdown.as_bytes();
+    let mut in_link = 0usize;
+    let mut in_heading = false;
+
+    for (event, range) in Parser::new_ext(markdown, Options::all()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { .. }) => {
+                in_heading = true;
+                // ATX headings: the leading hashes and the space after them.
+                let line = &markdown[range.clone()];
+                let indent = line.len() - line.trim_start().len();
+                let hashes = line[indent..].bytes().take_while(|b| *b == b'#').count();
+                if hashes > 0 {
+                    let spaces = line[indent + hashes..]
+                        .bytes()
+                        .take_while(|b| *b == b' ')
+                        .count();
+                    push(
+                        range.start..range.start + indent + hashes + spaces,
+                        SpanKind::Marker,
+                    );
+                }
+            }
+            Event::End(TagEnd::Heading(_)) => in_heading = false,
+            Event::Start(Tag::CodeBlock(_)) => push(range, SpanKind::Dim),
+            Event::Code(_) => push(range, SpanKind::Dim),
+            Event::Rule => push(range, SpanKind::Marker),
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
+                in_link += 1;
+                push(range, SpanKind::Marker);
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => in_link = in_link.saturating_sub(1),
+            Event::Text(_) if in_link > 0 || in_heading => {
+                push(range, SpanKind::Link(String::new()));
+            }
+            Event::Start(Tag::Item) => {
+                let marker = bytes[range.start..range.end]
+                    .iter()
+                    .take_while(|b| !b.is_ascii_whitespace())
+                    .count();
+                push(range.start..range.start + marker, SpanKind::Marker);
+            }
+            Event::Start(Tag::BlockQuote(_)) => {
+                // The `>` at the start of each line of the quote.
+                let mut line_start = range.start;
+                for line in markdown[range.clone()].split_inclusive('\n') {
+                    let indent = line.len() - line.trim_start().len();
+                    let quotes = line[indent..]
+                        .bytes()
+                        .take_while(|b| *b == b'>' || *b == b' ')
+                        .count();
+                    push(
+                        line_start + indent..line_start + indent + quotes,
+                        SpanKind::Marker,
+                    );
+                    line_start += line.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    // Overlapping spans combine; keep them in order for the highlighter.
+    spans.sort_by_key(|span| span.range.start);
+    spans
 }
 
 enum CurrentBlock {
@@ -894,10 +1070,54 @@ fn push_text_block(
                 })
             })
             .collect();
-        blocks.push(RenderedBlock::new(kind, value, adjusted_spans));
+        let block = if keep_indent {
+            let (body, body_spans, marker) = split_list_marker(&value, adjusted_spans);
+            let mut block = RenderedBlock::new(kind, body, body_spans);
+            block.list = Some(marker);
+            block
+        } else {
+            RenderedBlock::new(kind, value, adjusted_spans)
+        };
+        blocks.push(block);
     }
     text.clear();
     spans.clear();
+}
+
+/// Splits a list item's text (`"    ◦ Inner"`) into its marker and the
+/// text after it, moving the spans along.
+fn split_list_marker(
+    value: &str,
+    spans: Vec<RenderedSpan>,
+) -> (String, Vec<RenderedSpan>, ListMarker) {
+    let indent = value.len() - value.trim_start_matches(' ').len();
+    let marker_span = spans
+        .iter()
+        .find(|span| span.kind == SpanKind::Marker && span.range.start == indent)
+        .map(|span| span.range.clone());
+    let (marker, mut body_start) = match marker_span {
+        Some(range) => (value[range.clone()].to_string(), range.end),
+        None => (String::new(), indent),
+    };
+    if value[body_start..].starts_with(' ') {
+        body_start += 1;
+    }
+    let body_spans = spans
+        .into_iter()
+        .filter(|span| span.range.end > body_start)
+        .map(|span| RenderedSpan {
+            range: span.range.start.max(body_start) - body_start..span.range.end - body_start,
+            kind: span.kind,
+        })
+        .collect();
+    (
+        value[body_start..].to_string(),
+        body_spans,
+        ListMarker {
+            depth: indent / 4,
+            marker,
+        },
+    )
 }
 
 fn heading_level(level: HeadingLevel) -> u8 {
@@ -946,6 +1166,37 @@ mod tests {
     }
 
     #[test]
+    fn blocks_know_their_source_line() {
+        let blocks = rendered_blocks(
+            "# Title\n\nFirst paragraph\nwraps here.\n\n- one\n- two\n\n```\ncode\n```\n",
+        );
+        let lines: Vec<usize> = blocks.iter().map(|block| block.source_line).collect();
+        assert_eq!(lines, vec![0, 2, 5, 6, 8]);
+    }
+
+    #[test]
+    fn source_tinting_marks_the_markdown() {
+        let source = "## Usage\n\nSee [the guide](guide.md) and `code`.\n";
+        let spans = super::source_spans(source);
+        let text_of = |kind: &SpanKind| -> Vec<&str> {
+            spans
+                .iter()
+                .filter(|span| &span.kind == kind)
+                .map(|span| &source[span.range.clone()])
+                .collect()
+        };
+        assert_eq!(
+            text_of(&SpanKind::Marker),
+            vec!["## ", "[the guide](guide.md)"]
+        );
+        assert_eq!(
+            text_of(&SpanKind::Link(String::new())),
+            vec!["Usage", "the guide"]
+        );
+        assert_eq!(text_of(&SpanKind::Dim), vec!["`code`"]);
+    }
+
+    #[test]
     fn extracts_readable_text_from_common_markdown() {
         let blocks =
             rendered_blocks("# Title\n\nA **bold** [link](https://example.com).\n\n- One\n- Two");
@@ -969,6 +1220,28 @@ mod tests {
             }
         );
         assert_eq!(blocks[1].text, "[Screenshot]");
+    }
+
+    #[test]
+    fn decodes_local_image_paths() {
+        let blocks = rendered_blocks(
+            "![a](my%20shot.png?raw=true)\n\n![b](logo.svg#gh-dark-mode-only)\n\n![c](file:///abs/x.png)",
+        );
+        let sources: Vec<_> = blocks
+            .iter()
+            .filter_map(|block| match &block.kind {
+                RenderedBlockKind::Image { source, .. } => Some(source.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            vec![
+                ImageSource::Local(PathBuf::from("/docs/my shot.png")),
+                ImageSource::Local(PathBuf::from("/docs/logo.svg")),
+                ImageSource::Local(PathBuf::from("/abs/x.png")),
+            ]
+        );
     }
 
     #[test]
@@ -1129,15 +1402,48 @@ mod tests {
         let blocks = rendered_blocks("- Outer\n  - Inner");
 
         assert_eq!(blocks.len(), 2);
-        assert_eq!(blocks[0].text, "• Outer");
-        assert_eq!(blocks[1].text, "    ◦ Inner");
+        assert_eq!(blocks[0].text, "Outer");
+        assert_eq!(blocks[1].text, "Inner");
+        let marker =
+            |block: &RenderedBlock| block.list.clone().map(|list| (list.depth, list.marker));
+        assert_eq!(marker(&blocks[0]), Some((0, "•".to_string())));
+        assert_eq!(marker(&blocks[1]), Some((1, "◦".to_string())));
+        assert_eq!(selectable_text(&blocks), "• Outer\n    ◦ Inner");
     }
 
     #[test]
     fn renders_task_list_markers() {
         let blocks = rendered_blocks("- [x] Done\n- [ ] Pending");
 
-        assert_eq!(blocks[0].text, "☑ Done");
-        assert_eq!(blocks[1].text, "☐ Pending");
+        assert_eq!(blocks[0].text, "Done");
+        assert_eq!(blocks[0].list.as_ref().unwrap().marker, "☑");
+        assert_eq!(blocks[1].list.as_ref().unwrap().marker, "☐");
+        assert_eq!(selectable_text(&blocks), "☑ Done\n☐ Pending");
+    }
+
+    #[test]
+    fn list_items_hang_continuations_under_the_text() {
+        let blocks = rendered_blocks("1. First **bold**\n\n   Second paragraph\n2. Next");
+
+        assert_eq!(blocks[0].text, "First bold\nSecond paragraph");
+        assert_eq!(blocks[0].list.as_ref().unwrap().marker, "1.");
+        // The bold span moved with the text.
+        assert!(
+            blocks[0]
+                .spans
+                .iter()
+                .any(|span| span.kind == SpanKind::Strong
+                    && &blocks[0].text[span.range.clone()] == "bold")
+        );
+        assert!(
+            blocks[0]
+                .spans
+                .iter()
+                .all(|span| span.kind != SpanKind::Marker)
+        );
+        assert_eq!(
+            selectable_text(&blocks),
+            "1. First bold\n  Second paragraph\n2. Next"
+        );
     }
 }

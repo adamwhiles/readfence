@@ -9,12 +9,18 @@ cargo-dist-version = "0.31.0"
 ci = "github"
 # Extra steps to inject into generated GitHub build jobs
 github-build-setup = "../build-setup.yml"
-# The installers to generate for each app
-installers = ["shell", "msi"]
+# The installers to generate for each app. The macOS/Linux shell installer is
+# our own packaging/install.sh, published by the build-macos-app job under
+# the same `readfence-installer.sh` name dist used.
+installers = ["msi"]
+# Builds Readfence.app, the DMG and the updater zip (.github/workflows/build-macos-app.yml)
+local-artifacts-jobs = ["./build-macos-app"]
 # Target platforms to build apps for (Rust target-triple syntax)
 targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 # Path that installers should place binaries in
 install-path = "CARGO_HOME"
 # Whether to install an updater program
 install-updater = false
-allow-dirty = ["msi"]
+# release.yml is edited by hand to add the macOS app job; dist 0.31 is not
+# installed locally to regenerate it.
+allow-dirty = ["ci", "msi"]

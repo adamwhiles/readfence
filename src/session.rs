@@ -16,6 +16,10 @@ pub struct Session {
     pub view_mode: Option<ViewMode>,
     /// Logical window size, width by height.
     pub window: Option<(f32, f32)>,
+    /// Width of the docked sidebar.
+    pub sidebar_width: Option<f32>,
+    /// Recently opened documents, newest first.
+    pub recent: Vec<PathBuf>,
 }
 
 fn session_file() -> Option<PathBuf> {
@@ -46,6 +50,8 @@ fn parse(text: &str) -> Session {
         match key.trim() {
             "file" if !value.is_empty() => session.files.push(PathBuf::from(value)),
             "active" if !value.is_empty() => session.active = Some(PathBuf::from(value)),
+            "recent" if !value.is_empty() => session.recent.push(PathBuf::from(value)),
+            "sidebar_width" => session.sidebar_width = value.trim().parse().ok(),
             "font_size" => session.font_size = value.trim().parse().ok(),
             "sidebar" => {
                 session.sidebar_visible = match value.trim() {
@@ -94,6 +100,12 @@ fn serialize(session: &Session) -> String {
             ViewMode::Source => "view=source\n",
         });
     }
+    if let Some(width) = session.sidebar_width {
+        out.push_str(&format!("sidebar_width={}\n", width.round() as u32));
+    }
+    for file in &session.recent {
+        out.push_str(&format!("recent={}\n", file.to_string_lossy()));
+    }
     if let Some((width, height)) = session.window {
         out.push_str(&format!(
             "window={}x{}\n",
@@ -122,6 +134,8 @@ mod tests {
             sidebar_visible: Some(false),
             view_mode: Some(ViewMode::Source),
             window: Some((1400.0, 900.0)),
+            sidebar_width: Some(280.0),
+            recent: vec![PathBuf::from("/docs/old.md")],
         };
 
         assert_eq!(parse(&serialize(&session)), session);

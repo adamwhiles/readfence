@@ -2,12 +2,12 @@
 Type=Application
 Name=Readfence
 GenericName=Markdown Viewer
-Comment=A clean, modern Markdown viewer for developers
+Comment=Read Markdown documents
+# install.sh replaces this with the absolute path it installed to.
 Exec=readfence %F
 Icon=com.readfence.Readfence
 Terminal=false
-Categories=Utility;TextEditor;
+Categories=Office;Viewer;TextTools;Utility;
 MimeType=text/markdown;text/x-markdown;
-Keywords=Markdown;md;viewer;reader;preview;
-StartupNotify=true
+Keywords=markdown;md;reader;viewer;
 StartupWMClass=com.readfence.Readfence

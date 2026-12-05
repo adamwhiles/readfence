@@ -1,19 +1,25 @@
-use crate::app::{App, OpenFile, RemoteImage, ViewMode, svg_dimensions};
+use crate::app::{
+    App, DEFAULT_FONT_SIZE, LocalImage, NoticeTone, OpenFile, RemoteImage, SettingsSection,
+    ViewMode, shortcut_label,
+};
 use crate::find::FindMatch;
+use crate::fonts;
 use crate::markdown_text::{
     CellAlign, ImageSource, RenderedBlock, RenderedBlockKind, RenderedSpan, SpanHighlighter,
     SpanKind, SpanStyle, TableCell, TableData, highlight_settings, styled_segments,
 };
 use crate::messages::Message;
 use crate::selection_group::{DOCUMENT_SCROLL_ID, SelectionRegion, selection_group};
+use crate::source_layout::LINE_HEIGHT as SOURCE_LINE_HEIGHT;
 use crate::styles::{
-    style_app_background, style_badge, style_btn_ghost, style_btn_ghost_dim, style_btn_primary,
-    style_btn_seg, style_btn_seg_active, style_file_active, style_file_inactive, style_find_bar,
-    style_find_input, style_panel, style_picker, style_scrollable, style_selectable_code,
-    style_selectable_prose, style_sidebar, style_status_bar, style_subtle_panel, style_toolbar,
-    style_update_banner, surface_color,
+    style_app_background, style_badge, style_btn_copy, style_btn_ghost_dim, style_btn_primary,
+    style_btn_seg, style_btn_seg_active, style_code_block, style_divider, style_drop_overlay,
+    style_prose_secondary, style_quote_bar, style_quote_inner, style_rule, style_scrollable,
+    style_selectable_code, style_selectable_prose, style_source_editor, style_table,
+    style_update_banner, text_accent, text_danger, text_secondary, text_tertiary,
 };
-use crate::updates::{InstallState, UpdateStatus};
+use crate::tokens::Tokens;
+use crate::updates::InstallState;
 use crate::zoom_area::zoom_area;
 use iced::{
     Border, Center, Color, Element, Fill, Font, Padding, Theme,
@@ -22,10 +28,9 @@ use iced::{
     alignment::Horizontal,
     keyboard::Key,
     widget::{
-        Space, button, column, container, image, mouse_area, pick_list, rich_text, row, rule,
-        scrollable, span, stack, svg,
+        Space, Stack, button, column, container, image, rich_text, row, scrollable, span, svg,
         table::{column as table_column, table},
-        text, text_editor, text_input,
+        text, text_editor,
     },
 };
 use std::path::Path;
@@ -35,187 +40,95 @@ use unicode_width::UnicodeWidthChar;
 pub const FIND_INPUT_ID: Id = Id::new("readfence-find");
 /// The source view's editor, focused for select-all so the selection shows.
 pub const SOURCE_EDITOR_ID: Id = Id::new("readfence-source");
+/// The source view's scrollable, for keeping a position and jumping to hits.
+pub const SOURCE_SCROLL_ID: Id = Id::new("readfence-source-scroll");
+/// The document switcher's filter field, focused when it opens.
+pub const SWITCHER_INPUT_ID: Id = Id::new("readfence-switcher");
 
-/// Height of the find bar including its rule, for the About menu offset.
-const FIND_BAR_HEIGHT: f32 = 46.0;
+type ButtonStyle = fn(&Theme, button::Status) -> button::Style;
+type EditorStyle = fn(&Theme, text_editor::Status) -> text_editor::Style;
+
+/// One option of a segmented control.
+pub(crate) fn segment_style(selected: bool) -> ButtonStyle {
+    if selected {
+        style_btn_seg_active
+    } else {
+        style_btn_seg
+    }
+}
+
+pub(crate) const BOLD: Font = Font {
+    weight: iced::font::Weight::Bold,
+    ..fonts::BODY
+};
 
 impl App {
     pub fn view(&self) -> Element<'_, Message> {
         let banner = self.visible_update_notice();
-        let find_bar = self.find.open && !self.files.is_empty();
-        let mut layout = column![self.view_toolbar()];
-        if let Some(notice) = banner {
-            layout = layout.push(self.view_update_banner(notice));
-        }
-        if find_bar {
-            layout = layout.push(self.view_find_bar());
-        }
-        layout = layout.push(if self.files.is_empty() {
+        let find_pill = self.find.open && !self.files.is_empty() && !self.settings_open;
+        // The banner keeps its slot when hidden, so the content below stays
+        // in the same place in the tree and keeps its scroll position.
+        let banner: Element<'_, Message> = match banner {
+            Some(notice) => self.view_update_banner(notice),
+            None => Space::new().into(),
+        };
+        let layout = column![self.view_toolbar(), banner];
+
+        let content = if self.settings_open {
+            self.view_settings()
+        } else if self.files.is_empty() {
             self.view_welcome()
         } else {
             self.view_body()
-        });
-
-        let base = container(layout.height(Fill))
-            .width(Fill)
-            .height(Fill)
-            .style(style_app_background);
-
-        if !self.update_menu_open {
-            return base.into();
-        }
-
-        // The menu floats below the toolbar's right edge; a full-window
-        // backdrop underneath it closes the menu on any click outside.
-        let toolbar_height = if self.window_width < 900.0 {
-            110.0
-        } else {
-            64.0
-        };
-        let banner_height = if banner.is_some() { 34.0 } else { 0.0 };
-        let find_height = if find_bar { FIND_BAR_HEIGHT } else { 0.0 };
-        stack![
-            base,
-            mouse_area(Space::new().width(Fill).height(Fill)).on_press(Message::ToggleUpdateMenu),
-            container(self.view_update_menu())
-                .align_right(Fill)
-                .padding(iced::Padding {
-                    top: toolbar_height + banner_height + find_height,
-                    right: 14.0,
-                    ..iced::Padding::ZERO
-                }),
-        ]
-        .into()
-    }
-
-    fn view_update_menu(&self) -> Element<'_, Message> {
-        let dim = |theme: &Theme| text::Style {
-            color: Some(Color {
-                a: 0.62,
-                ..theme.extended_palette().background.base.text
-            }),
         };
 
-        let header = column![
-            text("Readfence").size(15).font(Font {
-                weight: iced::font::Weight::Bold,
-                ..Font::DEFAULT
-            }),
-            text(concat!("Version ", env!("CARGO_PKG_VERSION")))
-                .size(12)
-                .style(dim),
-        ]
-        .spacing(2);
-
-        #[derive(Clone, Copy, PartialEq)]
-        enum Tone {
-            Dim,
-            Accent,
-            Danger,
+        // Things that float over the content area. Anchored here, under the
+        // toolbar, they stay in place however tall the bars above get.
+        let mut layers = vec![content];
+        if find_pill {
+            layers.push(self.view_find_pill());
+        }
+        if self.default_prompt_visible && !self.files.is_empty() && !self.settings_open {
+            layers.push(
+                container(self.view_default_prompt(false))
+                    .align_right(Fill)
+                    .align_bottom(Fill)
+                    .padding(Padding {
+                        right: 16.0,
+                        bottom: 40.0,
+                        ..Padding::ZERO
+                    })
+                    .into(),
+            );
+        }
+        if self.drop_hover {
+            layers.push(
+                container(
+                    container(text("Drop to open").size(17))
+                        .center(Fill)
+                        .style(style_drop_overlay),
+                )
+                .padding(14)
+                .into(),
+            );
         }
 
-        // An install in progress or finished outranks whatever the last
-        // check said.
-        let (status_label, tone) = match (&self.install_state, self.update_status) {
-            (InstallState::Running, _) => ("Downloading the update…".to_string(), Tone::Accent),
-            (InstallState::Done(_), _) => (
-                "Update installed — restart to finish".to_string(),
-                Tone::Accent,
-            ),
-            (InstallState::Failed(error), _) => (format!("Update failed: {error}"), Tone::Danger),
-            (_, UpdateStatus::Checking) => ("Checking for updates…".to_string(), Tone::Dim),
-            (_, UpdateStatus::Available) => (
-                match &self.update_notice {
-                    Some(notice) => format!("Version {} is available", notice.version),
-                    None => "A new version is available".to_string(),
-                },
-                Tone::Accent,
-            ),
-            (_, UpdateStatus::UpToDate) => ("You're up to date".to_string(), Tone::Dim),
-            (_, UpdateStatus::Failed) => (
-                "Couldn't reach GitHub — try again later".to_string(),
-                Tone::Dim,
-            ),
-            (_, UpdateStatus::StoreManaged) => (
-                "Updates are handled by your app store".to_string(),
-                Tone::Dim,
-            ),
-            (_, UpdateStatus::Unknown) => {
-                ("Updates are checked automatically".to_string(), Tone::Dim)
-            }
-        };
-        let status = text(status_label)
-            .size(12)
-            .style(move |theme: &Theme| match tone {
-                Tone::Accent => text::Style {
-                    color: Some(theme.extended_palette().primary.base.color),
-                },
-                Tone::Danger => text::Style {
-                    color: Some(theme.extended_palette().danger.base.color),
-                },
-                Tone::Dim => dim(theme),
-            });
+        let window = container(
+            layout
+                .push(Stack::with_children(layers).width(Fill).height(Fill))
+                .height(Fill),
+        )
+        .width(Fill)
+        .height(Fill)
+        .style(style_app_background);
 
-        let primary_action = |label: &'static str, message: Message| {
-            button(text(label).size(12))
-                .on_press(message)
-                .style(style_btn_primary)
-                .width(Fill)
-                .padding([7, 12])
-        };
-
-        let mut actions = column![].spacing(6);
-        match &self.install_state {
-            InstallState::Running => {}
-            InstallState::Done(_) => {
-                actions = actions.push(primary_action("Restart Readfence", Message::RestartApp));
-            }
-            InstallState::Failed(_) => {
-                if self.update_notice.is_some() {
-                    actions = actions.push(primary_action("Try again", Message::InstallUpdate));
-                }
-                actions = actions.push(
-                    button(text("Open download page").size(12))
-                        .on_press(Message::OpenUpdatePage)
-                        .style(style_btn_ghost)
-                        .width(Fill)
-                        .padding([7, 12]),
-                );
-            }
-            InstallState::Idle => {
-                if self.update_status == UpdateStatus::Available {
-                    actions =
-                        actions.push(primary_action("Install update", Message::InstallUpdate));
-                }
-            }
+        // Toolbar panels open over everything. The window stays the first
+        // layer either way, so opening a panel keeps every scroll position.
+        let mut layers = vec![window.into()];
+        if let Some(popover) = self.popover {
+            layers.extend(self.view_popover_layers(popover));
         }
-        if self.update_status != UpdateStatus::StoreManaged {
-            let check = button(text("Check for updates").size(12))
-                .style(style_btn_ghost)
-                .width(Fill)
-                .padding([7, 12]);
-            let busy = self.update_status == UpdateStatus::Checking
-                || self.install_state == InstallState::Running;
-            let check = if busy {
-                check
-            } else {
-                check.on_press(Message::CheckForUpdates)
-            };
-            actions = actions.push(check);
-        }
-        actions = actions.push(
-            button(text("Visit GitHub page").size(12))
-                .on_press(Message::OpenRepoPage)
-                .style(style_btn_ghost)
-                .width(Fill)
-                .padding([7, 12]),
-        );
-
-        container(column![header, status, rule::horizontal(1), actions].spacing(12))
-            .width(250)
-            .padding(16)
-            .style(style_panel)
-            .into()
+        Stack::with_children(layers).width(Fill).height(Fill).into()
     }
 
     fn view_update_banner<'a>(
@@ -268,444 +181,7 @@ impl App {
                 .width(Fill)
                 .padding([7, 18])
                 .style(style_update_banner),
-            rule::horizontal(1),
-        ]
-        .into()
-    }
-
-    fn view_toolbar(&self) -> Element<'_, Message> {
-        // Breakpoints: the document meta needs the most room, then the long
-        // button labels; below that the controls move to a second row.
-        let width = self.window_width;
-        let show_meta = width >= 1280.0;
-        let full_labels = width >= 1040.0;
-        let two_rows = width < 900.0;
-
-        let title_chars = if full_labels {
-            40
-        } else if two_rows {
-            24
-        } else {
-            20
-        };
-        let active_title = self
-            .files
-            .get(self.active)
-            .map(|file| file_name(&file.path))
-            .unwrap_or_else(|| "No document open".to_string());
-        let active_title = truncate_label(&active_title, title_chars);
-
-        let active_meta = self
-            .files
-            .get(self.active)
-            .map(|file| {
-                format!(
-                    "{} words · {}",
-                    word_count(&file.content),
-                    truncate_path_tail(&parent_label(&file.path), 36)
-                )
-            })
-            .unwrap_or_else(|| "Open a Markdown file to start reading".to_string());
-
-        let brand = row![
-            container(text("R").size(14).font(Font {
-                weight: iced::font::Weight::Bold,
-                ..Font::DEFAULT
-            }))
-            .center(30)
-            .style(style_badge),
-            column![
-                text("Readfence").size(15).font(Font {
-                    weight: iced::font::Weight::Bold,
-                    ..Font::DEFAULT
-                }),
-                text(active_title)
-                    .size(12)
-                    .style(|theme: &Theme| text::Style {
-                        color: Some(Color {
-                            a: 0.72,
-                            ..theme.extended_palette().background.base.text
-                        }),
-                    }),
-            ]
-            .spacing(1)
-        ]
-        .spacing(10)
-        .align_y(Center);
-
-        let open = button(text("Open").size(13))
-            .on_press(Message::OpenDialog)
-            .style(style_btn_primary)
-            .padding([8, 18]);
-
-        let sidebar_label = match (self.sidebar_visible, full_labels) {
-            (true, true) => "Hide files",
-            (false, true) => "Show files",
-            (_, false) => "Files",
-        };
-        let sidebar_btn = button(text(sidebar_label).size(13))
-            .on_press(Message::ToggleSidebar)
-            .style(style_btn_ghost)
-            .padding([8, 14]);
-
-        let (rendered_style, source_style) = match self.view_mode {
-            ViewMode::Rendered => (
-                style_btn_seg_active as fn(&Theme, button::Status) -> button::Style,
-                style_btn_seg as fn(&Theme, button::Status) -> button::Style,
-            ),
-            ViewMode::Source => (
-                style_btn_seg as fn(&Theme, button::Status) -> button::Style,
-                style_btn_seg_active as fn(&Theme, button::Status) -> button::Style,
-            ),
-        };
-        let seg = container(
-            row![
-                button(text("Rendered").size(12))
-                    .on_press(Message::ToggleViewMode)
-                    .style(rendered_style)
-                    .padding([6, 13]),
-                button(text("Source").size(12))
-                    .on_press(Message::ToggleViewMode)
-                    .style(source_style)
-                    .padding([6, 13]),
-            ]
-            .spacing(2),
-        )
-        .style(style_subtle_panel)
-        .padding(3);
-
-        let font_row = row![
-            button(text("-").size(15))
-                .on_press(Message::DecreaseFontSize)
-                .style(style_btn_ghost)
-                .padding([6, 10]),
-            container(text(format!("{}px", self.font_size as u32)).size(12))
-                .padding([6, 12])
-                .style(style_subtle_panel),
-            button(text("+").size(15))
-                .on_press(Message::IncreaseFontSize)
-                .style(style_btn_ghost)
-                .padding([6, 10]),
-        ]
-        .spacing(3)
-        .align_y(Center);
-
-        let theme_picker = pick_list(
-            App::available_themes(),
-            Some(self.theme.clone()),
-            Message::ThemeChanged,
-        )
-        .text_size(13)
-        .padding([8, 10])
-        .style(style_picker);
-        let theme_picker = if full_labels {
-            theme_picker
-        } else {
-            theme_picker.width(150)
-        };
-
-        let fs_label = match (self.fullscreen, full_labels) {
-            (true, true) => "Exit full",
-            (false, true) => "Fullscreen",
-            (true, false) => "Exit",
-            (false, false) => "Full",
-        };
-        let fs_btn = button(text(fs_label).size(13))
-            .on_press(Message::ToggleFullscreen)
-            .style(style_btn_ghost)
-            .padding([8, 14]);
-
-        // A quiet accent dot marks a known update even after the banner was
-        // dismissed.
-        let mut about_label = row![text("About").size(13)].spacing(5).align_y(Center);
-        if self.update_notice.is_some() {
-            about_label = about_label.push(text("●").size(9).style(|theme: &Theme| text::Style {
-                color: Some(theme.extended_palette().primary.base.color),
-            }));
-        }
-        let about_btn = button(about_label)
-            .on_press(Message::ToggleUpdateMenu)
-            .style(style_btn_ghost)
-            .padding([8, 14]);
-
-        let toolbar: Element<'_, Message> = if two_rows {
-            column![
-                row![brand, Space::new().width(Fill), open, sidebar_btn]
-                    .spacing(8)
-                    .align_y(Center),
-                row![
-                    seg,
-                    font_row,
-                    Space::new().width(Fill),
-                    theme_picker,
-                    fs_btn,
-                    about_btn
-                ]
-                .spacing(8)
-                .align_y(Center),
-            ]
-            .spacing(10)
-            .padding([10, 14])
-            .into()
-        } else {
-            let mut toolbar_row = row![brand];
-            if show_meta {
-                toolbar_row = toolbar_row.push(
-                    container(
-                        text(active_meta)
-                            .size(12)
-                            .style(|theme: &Theme| text::Style {
-                                color: Some(Color {
-                                    a: 0.58,
-                                    ..theme.extended_palette().background.base.text
-                                }),
-                            }),
-                    )
-                    .padding([0, 10]),
-                );
-            }
-            toolbar_row
-                .push(Space::new().width(Fill))
-                .push(open)
-                .push(sidebar_btn)
-                .push(seg)
-                .push(font_row)
-                .push(theme_picker)
-                .push(fs_btn)
-                .push(about_btn)
-                .spacing(8)
-                .padding([12, 18])
-                .align_y(Center)
-                .into()
-        };
-
-        column![
-            container(toolbar).width(Fill).style(style_toolbar),
-            rule::horizontal(1),
-        ]
-        .into()
-    }
-
-    fn view_sidebar(&self) -> Element<'_, Message> {
-        let header = row![
-            column![
-                text("Library").size(16).font(Font {
-                    weight: iced::font::Weight::Bold,
-                    ..Font::DEFAULT
-                }),
-                text("Open Markdown files")
-                    .size(12)
-                    .style(|theme: &Theme| text::Style {
-                        color: Some(Color {
-                            a: 0.56,
-                            ..theme.extended_palette().background.base.text
-                        }),
-                    }),
-            ]
-            .spacing(2),
-            Space::new().width(Fill),
-            container(text(self.files.len().to_string()).size(11))
-                .padding([4, 9])
-                .style(style_badge),
-        ]
-        .spacing(10)
-        .align_y(Center);
-
-        let items: Vec<Element<'_, Message>> = self
-            .files
-            .iter()
-            .enumerate()
-            .map(|(i, file)| {
-                let name = file_name(&file.path);
-                let location = parent_label(&file.path);
-                let is_active = i == self.active;
-
-                let label = button(
-                    column![
-                        text(name).size(13).font(Font {
-                            weight: if is_active {
-                                iced::font::Weight::Bold
-                            } else {
-                                iced::font::Weight::Normal
-                            },
-                            ..Font::DEFAULT
-                        }),
-                        text(location).size(11).style(|theme: &Theme| text::Style {
-                            color: Some(Color {
-                                a: 0.54,
-                                ..theme.extended_palette().background.base.text
-                            }),
-                        }),
-                    ]
-                    .spacing(2),
-                )
-                .on_press(Message::SelectFile(i))
-                .width(Fill)
-                .padding([9, 12])
-                .style(if is_active {
-                    style_file_active
-                } else {
-                    style_file_inactive
-                });
-
-                let close = button(text("✕").size(11))
-                    .on_press(Message::CloseFile(i))
-                    .padding([8, 9])
-                    .style(style_btn_ghost_dim);
-
-                row![label, close].spacing(4).align_y(Center).into()
-            })
-            .collect();
-
-        let dim = |theme: &Theme| text::Style {
-            color: Some(Color {
-                a: 0.56,
-                ..theme.extended_palette().background.base.text
-            }),
-        };
-
-        // The outline lists the active document's headings, indented by
-        // level; each entry scrolls the reading view to its section.
-        let headings: Vec<(usize, u8, &str)> = self
-            .files
-            .get(self.active)
-            .map(|file| {
-                file.rendered_blocks
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, block)| match block.kind {
-                        RenderedBlockKind::Heading(level) => {
-                            Some((index, level, block.text.as_str()))
-                        }
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let outline_header = row![
-            column![
-                text("Outline").size(14).font(Font {
-                    weight: iced::font::Weight::Bold,
-                    ..Font::DEFAULT
-                }),
-                text("Jump to a section").size(11).style(dim),
-            ]
-            .spacing(2),
-            Space::new().width(Fill),
-            container(text(headings.len().to_string()).size(11))
-                .padding([4, 9])
-                .style(style_badge),
-        ]
-        .spacing(10)
-        .align_y(Center);
-
-        let outline: Element<'_, Message> = if headings.is_empty() {
-            container(text("No headings in this document").size(12).style(dim))
-                .padding([6, 12])
-                .into()
-        } else {
-            let entries: Vec<Element<'_, Message>> = headings
-                .into_iter()
-                .map(|(index, level, title)| {
-                    let indent = 12.0 + f32::from(level.saturating_sub(1)) * 10.0;
-                    button(
-                        text(truncate_label(title, 34))
-                            .size(12)
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .on_press(Message::JumpToBlock(index))
-                    .width(Fill)
-                    .padding(Padding {
-                        top: 5.0,
-                        right: 8.0,
-                        bottom: 5.0,
-                        left: indent,
-                    })
-                    .style(style_file_inactive)
-                    .into()
-                })
-                .collect();
-            column(entries).spacing(2).into()
-        };
-
-        container(
-            column![
-                container(header).padding([14, 14]),
-                container(
-                    scrollable(column(items).spacing(4).padding([8, 8])).style(style_scrollable),
-                )
-                .max_height(250),
-                rule::horizontal(1),
-                container(outline_header).padding([12, 14]),
-                scrollable(container(outline).padding([4, 8]))
-                    .style(style_scrollable)
-                    .height(Fill),
-            ]
-            .height(Fill),
-        )
-        .width(252)
-        .height(Fill)
-        .style(style_sidebar)
-        .into()
-    }
-
-    fn view_find_bar(&self) -> Element<'_, Message> {
-        let dim = |theme: &Theme| text::Style {
-            color: Some(Color {
-                a: 0.62,
-                ..theme.extended_palette().background.base.text
-            }),
-        };
-
-        let summary = if self.find.query.is_empty() {
-            String::new()
-        } else if self.find.matches.is_empty() {
-            "No matches".to_string()
-        } else {
-            format!("{} of {}", self.find.current + 1, self.find.matches.len())
-        };
-
-        let has_matches = !self.find.matches.is_empty();
-        let nav = |label: &'static str, message: Message| {
-            let nav = button(text(label).size(12).wrapping(text::Wrapping::None))
-                .style(style_btn_ghost)
-                .padding([5, 10]);
-            if has_matches {
-                nav.on_press(message)
-            } else {
-                nav
-            }
-        };
-
-        let bar = row![
-            text("Find").size(12).style(dim),
-            text_input("Search this document…", &self.find.query)
-                .id(FIND_INPUT_ID)
-                .on_input(Message::FindQueryChanged)
-                .on_submit(Message::FindSubmit)
-                .size(13)
-                .padding([6, 10])
-                .width(300.0)
-                .style(style_find_input),
-            text(summary).size(12).style(dim),
-            nav("↑ Previous", Message::FindPrevious),
-            nav("↓ Next", Message::FindNext),
-            Space::new().width(Fill),
-            button(text("✕").size(11))
-                .on_press(Message::CloseFind)
-                .style(style_btn_ghost_dim)
-                .padding([5, 9]),
-        ]
-        .spacing(10)
-        .align_y(Center);
-
-        column![
-            container(bar)
-                .width(Fill)
-                .padding([7, 18])
-                .style(style_find_bar),
-            rule::horizontal(1),
+            divider_h(),
         ]
         .into()
     }
@@ -767,57 +243,11 @@ impl App {
                 .into(),
         };
 
-        let workspace: Element<'_, Message> = if self.sidebar_visible {
-            row![self.view_sidebar(), rule::vertical(1), main]
-                .height(Fill)
-                .into()
-        } else {
-            main
-        };
-
-        column![workspace, self.view_status_bar()]
+        // One structure whether the sidebar is docked, a drawer or hidden,
+        // so switching between them keeps the page's scroll position.
+        column![self.with_sidebar(main), divider_h(), self.view_status_bar()]
             .height(Fill)
             .into()
-    }
-
-    fn view_status_bar(&self) -> Element<'_, Message> {
-        let mode = match self.view_mode {
-            ViewMode::Rendered => "Rendered preview",
-            ViewMode::Source => "Source view",
-        };
-
-        let file_meta = match &self.copy_notice {
-            Some(notice) => notice.clone(),
-            None => self
-                .files
-                .get(self.active)
-                .map(|file| {
-                    format!(
-                        "{} lines · {} words",
-                        line_count(&file.content),
-                        word_count(&file.content)
-                    )
-                })
-                .unwrap_or_else(|| "Ready".to_string()),
-        };
-
-        container(
-            row![
-                text(mode).size(12),
-                container(rule::vertical(1)).height(16),
-                text(file_meta).size(12),
-                Space::new().width(Fill),
-                text(format!("{} files", self.files.len())).size(12),
-                container(rule::vertical(1)).height(16),
-                text(format!("Theme: {}", self.theme)).size(12),
-            ]
-            .spacing(10)
-            .padding([7, 16])
-            .align_y(Center),
-        )
-        .width(Fill)
-        .style(style_status_bar)
-        .into()
     }
 
     fn view_rendered<'a>(&'a self, file: &'a OpenFile) -> Element<'a, Message> {
@@ -836,73 +266,42 @@ impl App {
             });
             elements.push(self.view_rendered_block(index, block));
         }
+        let scale = self.font_size / DEFAULT_FONT_SIZE;
         let gaps = file
             .rendered_blocks
             .windows(2)
-            .map(|pair| block_gap(&pair[0].kind, &pair[1].kind))
+            .map(|pair| block_gap(&pair[0].kind, &pair[1].kind) * scale)
             .collect();
         let rendered_blocks = selection_group(elements, selection_regions, gaps);
 
-        let document_header = column![
-            row![
-                column![
-                    text(file_name(&file.path)).size(28).font(Font {
-                        weight: iced::font::Weight::Bold,
-                        ..Font::DEFAULT
-                    }),
-                    text(truncate_path_tail(&parent_label(&file.path), 46))
-                        .size(13)
-                        .style(|theme: &Theme| text::Style {
-                            color: Some(Color {
-                                a: 0.56,
-                                ..theme.extended_palette().background.base.text
-                            }),
-                        }),
-                ]
-                .spacing(4),
-                Space::new().width(Fill),
-                button(text("Copy text").size(11).wrapping(text::Wrapping::None))
-                    .on_press(Message::CopyRenderedText(file.rendered_text.clone()))
-                    .style(style_btn_ghost)
-                    .padding([5, 10]),
-                badge("Markdown".to_string()),
-            ]
-            .spacing(8)
-            .align_y(Center),
-            row![
-                badge(format!("{} words", word_count(&file.content))),
-                badge(format!("{} min read", reading_time_minutes(&file.content))),
-                badge(format!("{} lines", line_count(&file.content))),
-                badge(format!("{}px text", self.font_size as u32)),
-            ]
-            .spacing(8),
-        ]
-        .spacing(14);
-
-        // The document spans the content area; the outer padding below keeps
-        // a slim margin around the panel.
-        let document =
-            container(column![document_header, rule::horizontal(1), rendered_blocks,].spacing(26))
+        // The text column is centred at the reading width; the page around
+        // it is the theme's own background.
+        let padding = self.page_padding();
+        let document = container(
+            container(rendered_blocks)
                 .width(Fill)
-                .padding([34, 44])
-                .style(style_panel);
-
-        let reading_view = scrollable(
-            container(document)
-                .width(Fill)
-                .center_x(Fill)
-                .padding([28, 34]),
+                .max_width(self.measure()),
         )
-        .id(DOCUMENT_SCROLL_ID)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new()
-                .width(8)
-                .margin(2)
-                .scroller_width(6),
-        ))
-        .style(style_scrollable)
-        .width(Fill)
-        .height(Fill);
+        .center_x(Fill)
+        .padding(Padding {
+            top: 32.0,
+            right: padding,
+            bottom: 64.0,
+            left: padding,
+        });
+
+        let reading_view = scrollable(document)
+            .id(DOCUMENT_SCROLL_ID)
+            .on_scroll(Message::DocumentScrolled)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(8)
+                    .margin(2)
+                    .scroller_width(6),
+            ))
+            .style(style_scrollable)
+            .width(Fill)
+            .height(Fill);
 
         zoom_area(reading_view, Message::Zoom).into()
     }
@@ -918,30 +317,30 @@ impl App {
             }
             RenderedBlockKind::Table(data) => self.view_table_block(index, data),
             RenderedBlockKind::Image { source, alt } => self.view_image_block(source, alt),
-            RenderedBlockKind::Rule => container(rule::horizontal(1))
-                .width(Fill)
-                .padding([8, 0])
-                .into(),
+            RenderedBlockKind::Rule => container(divider_h()).width(Fill).padding([8, 0]).into(),
             kind => {
-                let base = self.font_size.max(15.0);
+                let base = self.font_size;
                 let size = match kind {
-                    RenderedBlockKind::Heading(1) => base * 2.0,
-                    RenderedBlockKind::Heading(2) => base * 1.5,
-                    RenderedBlockKind::Heading(3) => base * 1.3,
-                    RenderedBlockKind::Heading(4) => base * 1.15,
+                    RenderedBlockKind::Heading(1) => base * 1.75,
+                    RenderedBlockKind::Heading(2) => base * 1.375,
+                    RenderedBlockKind::Heading(3) => base * 1.125,
+                    RenderedBlockKind::Heading(5 | 6) => base * 0.875,
                     _ => base,
                 };
                 let font = match kind {
-                    RenderedBlockKind::Heading(_) => Font {
-                        weight: iced::font::Weight::Bold,
-                        ..Font::DEFAULT
-                    },
-                    _ => Font::DEFAULT,
+                    RenderedBlockKind::Heading(_) => BOLD,
+                    _ => fonts::BODY,
                 };
                 let line_height = match kind {
                     RenderedBlockKind::Heading(_) => 1.25,
-                    RenderedBlockKind::ListItem => 1.45,
-                    _ => 1.55,
+                    RenderedBlockKind::ListItem => 1.5,
+                    _ => 1.6,
+                };
+                let style: EditorStyle = match kind {
+                    RenderedBlockKind::Heading(6) | RenderedBlockKind::Quote => {
+                        style_prose_secondary
+                    }
+                    _ => style_selectable_prose,
                 };
 
                 let editor = text_editor(&block.content)
@@ -952,7 +351,7 @@ impl App {
                     .line_height(text::LineHeight::Relative(line_height))
                     .wrapping(text::Wrapping::WordOrGlyph)
                     .padding([2, 0])
-                    .style(style_selectable_prose)
+                    .style(style)
                     .highlight_with::<SpanHighlighter>(
                         block.span_highlights(&self.block_marks(index)),
                         span_highlight_format,
@@ -963,71 +362,78 @@ impl App {
                     // well-set document's running heads.
                     RenderedBlockKind::Heading(1) | RenderedBlockKind::Heading(2) => column![
                         editor,
-                        container(Space::new().width(Fill).height(1)).style(|theme: &Theme| {
-                            container::Style {
-                                background: Some(
-                                    Color {
-                                        a: 0.14,
-                                        ..theme.extended_palette().background.base.text
-                                    }
-                                    .into(),
-                                ),
-                                ..Default::default()
-                            }
-                        })
+                        container(Space::new().width(Fill).height(1)).style(style_rule)
                     ]
                     .spacing(8)
                     .into(),
-                    // Quotes carry the accent as a left bar over a soft tint.
-                    // An opaque inner panel over an accent outer one exposes a
-                    // 3px strip as the bar; a Fill-height bar widget would
-                    // blow up inside the scrollable's unbounded layout.
-                    RenderedBlockKind::Quote => {
-                        container(container(editor).width(Fill).padding([8, 14]).style(
-                            |theme: &Theme| {
-                                let p = theme.extended_palette();
-                                container::Style {
-                                    background: Some(
-                                        mix(surface_color(theme), p.primary.base.color, 0.08)
-                                            .into(),
-                                    ),
-                                    border: Border {
-                                        radius: iced::border::Radius {
-                                            top_left: 0.0,
-                                            top_right: 6.0,
-                                            bottom_right: 6.0,
-                                            bottom_left: 0.0,
-                                        },
-                                        ..Default::default()
-                                    },
-                                    ..Default::default()
-                                }
-                            },
-                        ))
-                        .width(Fill)
-                        .padding(iced::Padding {
-                            left: 3.0,
-                            ..iced::Padding::ZERO
-                        })
-                        .style(|theme: &Theme| container::Style {
-                            background: Some(theme.extended_palette().primary.base.color.into()),
-                            border: Border {
-                                radius: iced::border::Radius {
-                                    top_left: 3.0,
-                                    top_right: 6.0,
-                                    bottom_right: 6.0,
-                                    bottom_left: 3.0,
-                                },
-                                ..Default::default()
-                            },
-                            ..Default::default()
-                        })
-                        .into()
-                    }
+                    RenderedBlockKind::ListItem => self.view_list_item(block, editor.into()),
+                    // A quiet bar beside the quote. An opaque inner panel
+                    // over a coloured outer one exposes a 3px strip as the
+                    // bar; a Fill-height bar widget would blow up inside the
+                    // scrollable's unbounded layout.
+                    RenderedBlockKind::Quote => container(
+                        container(editor)
+                            .width(Fill)
+                            .padding([2, 14])
+                            .style(style_quote_inner),
+                    )
+                    .width(Fill)
+                    .padding(Padding {
+                        left: 3.0,
+                        ..Padding::ZERO
+                    })
+                    .style(style_quote_bar)
+                    .into(),
                     _ => editor.into(),
                 }
             }
         }
+    }
+
+    /// A list item: the marker in its own column so wrapped lines hang
+    /// under the text, indented 1.5em per nesting level.
+    fn view_list_item<'a>(
+        &'a self,
+        block: &'a RenderedBlock,
+        editor: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        let Some(list) = &block.list else {
+            return editor;
+        };
+        let base = self.font_size;
+        let indent = Padding {
+            left: list.depth as f32 * base * 1.5,
+            ..Padding::ZERO
+        };
+        if list.marker.is_empty() {
+            return container(editor).padding(indent).into();
+        }
+
+        let chars = list.marker.chars().count() as f32;
+        let marker_width = if chars <= 1.0 {
+            base * 1.3
+        } else {
+            base * (0.62 * chars + 0.6)
+        };
+        let checked = list.marker == "☑";
+        let marker = text(list.marker.as_str())
+            .size(base)
+            .font(fonts::BODY)
+            .line_height(text::LineHeight::Relative(1.5))
+            .style(move |theme: &Theme| {
+                if checked {
+                    text_accent(theme)
+                } else {
+                    text_secondary(theme)
+                }
+            });
+
+        row![
+            container(marker).width(marker_width).padding([2, 0]),
+            editor
+        ]
+        .padding(indent)
+        .into()
     }
 
     fn view_selectable_code_block<'a>(
@@ -1036,81 +442,50 @@ impl App {
         language: Option<&'a str>,
         block: &'a RenderedBlock,
     ) -> Element<'a, Message> {
-        let copy_btn = button(text("Copy").size(11))
-            .on_press(Message::CopyCode(block.text.clone()))
-            .style(style_btn_ghost)
-            .padding([5, 10]);
-
-        let header = container(
-            row![
-                text(language.unwrap_or("code"))
-                    .size(11)
-                    .font(Font::MONOSPACE)
-                    .style(|theme: &Theme| text::Style {
-                        color: Some(Color {
-                            a: 0.62,
-                            ..theme.extended_palette().background.base.text
-                        }),
-                    }),
-                Space::new().width(Fill),
-                copy_btn,
-            ]
-            .align_y(Center),
-        )
-        .width(Fill)
-        .padding([7, 12])
-        .style(|theme: &Theme| {
-            let p = theme.extended_palette();
-            container::Style {
-                background: Some(
-                    Color {
-                        a: 0.74,
-                        ..p.background.strong.color
-                    }
-                    .into(),
-                ),
-                border: Border {
-                    radius: iced::border::Radius {
-                        top_left: 8.0,
-                        top_right: 8.0,
-                        bottom_right: 0.0,
-                        bottom_left: 0.0,
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        });
-
-        let code_size = (self.font_size.max(15.0) * 0.86).max(13.0);
+        let code_size = self.font_size * 0.85;
         let code_view = text_editor(&block.content)
             .on_action(move |action| Message::RenderedBlockAction(index, action))
             .key_binding(rendered_key_binding)
-            .font(Font::MONOSPACE)
+            .font(fonts::CODE)
             .size(code_size)
-            .line_height(text::LineHeight::Relative(1.45))
+            .line_height(text::LineHeight::Relative(1.5))
             .wrapping(text::Wrapping::None)
             .width(monospace_block_width(&block.text, code_size, 32.0))
-            .padding([14, 16])
+            .padding([12, 16])
             .style(style_selectable_code)
             .highlight_with::<SpanHighlighter>(
                 block.span_highlights(&self.block_marks(index)),
                 span_highlight_format,
             );
 
-        // The editor only spans its measured width, so paint the code
-        // background across the full panel behind the scroller.
-        let code_area = container(monospace_hscroll(code_view.into()))
-            .width(Fill)
-            .style(|theme: &Theme| container::Style {
-                background: Some(theme.extended_palette().background.strong.color.into()),
-                ..Default::default()
-            });
+        // No header strip: the language and the Copy button sit over the
+        // block's top-right corner, and the button itself confirms a copy.
+        let copied = self.copied_block == Some(index);
+        let mut tools = row![].spacing(8).align_y(Center);
+        if let Some(language) = language {
+            tools = tools.push(
+                text(language)
+                    .size(11)
+                    .font(fonts::CODE)
+                    .style(text_secondary),
+            );
+        }
+        tools = tools.push(
+            button(text(if copied { "Copied ✓" } else { "Copy" }).size(11))
+                .on_press(Message::CopyCode(index))
+                .style(style_btn_copy)
+                .padding([2, 8]),
+        );
 
-        container(column![header, code_area])
-            .width(Fill)
-            .style(style_subtle_panel)
-            .into()
+        Stack::with_children([
+            container(hscroll(code_view.into()))
+                .width(Fill)
+                .style(style_code_block)
+                .into(),
+            container(tools).align_right(Fill).padding([6, 8]).into(),
+        ])
+        .width(Fill)
+        .into()
     }
 
     fn view_image_block<'a>(
@@ -1118,35 +493,20 @@ impl App {
         source: &'a ImageSource,
         alt: &'a str,
     ) -> Element<'a, Message> {
-        // Everything around the document text: the sidebar (when shown), the
-        // outer padding, and the panel's own side padding.
-        let chrome = if self.sidebar_visible { 253.0 } else { 0.0 } + 68.0 + 88.0;
-        let max_width = (self.window_width - chrome).max(320.0);
+        let max_width = self.measure();
 
         match source {
-            ImageSource::Local(path) => {
-                if path
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
-                {
-                    match std::fs::read(path) {
-                        Ok(bytes) => {
-                            let size = svg_dimensions(&bytes);
-                            sized_svg(svg::Handle::from_memory(bytes), size, max_width)
-                        }
-                        Err(_) => image_placeholder(alt, false),
-                    }
-                } else if path.exists() {
-                    container(
-                        image(image::Handle::from_path(path))
-                            .content_fit(iced::ContentFit::ScaleDown),
-                    )
-                    .width(Fill)
-                    .into()
-                } else {
-                    image_placeholder(alt, false)
+            ImageSource::Local(path) => match self.local_images.get(path) {
+                Some(LocalImage::Raster(handle)) => {
+                    container(image(handle.clone()).content_fit(iced::ContentFit::ScaleDown))
+                        .width(Fill)
+                        .into()
                 }
-            }
+                Some(LocalImage::Vector { handle, size }) => {
+                    sized_svg(handle.clone(), *size, max_width)
+                }
+                Some(LocalImage::Missing) | None => image_placeholder(alt, false),
+            },
             ImageSource::Remote(url) => match self.remote_images.get(url) {
                 Some(RemoteImage::Raster(handle)) => {
                     container(image(handle.clone()).content_fit(iced::ContentFit::ScaleDown))
@@ -1166,20 +526,18 @@ impl App {
 
     /// Tables render as a grid of cells so columns line up regardless of
     /// which glyphs (emoji, symbols, fallback fonts) the cells contain. The
-    /// first row is the header; the last column takes whatever width the
-    /// content-sized columns leave.
+    /// first row is the header. Columns take the width of their content, and
+    /// a table wider than the text column scrolls sideways.
     fn view_table_block<'a>(&'a self, index: usize, data: &'a TableData) -> Element<'a, Message> {
         let columns = data.alignments.len();
         if columns == 0 || data.rows.is_empty() {
             return Space::new().into();
         }
 
-        let text_size = (self.font_size.max(15.0) * 0.9).max(13.0);
-        // Everything around the document text, as for images. One cell may
-        // take at most a healthy share of what is left, so a long cell
-        // cannot starve the other columns.
-        let chrome = if self.sidebar_visible { 253.0 } else { 0.0 } + 68.0 + 88.0;
-        let cell_max_width = ((self.window_width - chrome) * 0.6).max(180.0);
+        let text_size = self.font_size * 0.94;
+        // One cell may take at most a healthy share of the column, so a long
+        // cell cannot starve the others.
+        let cell_max_width = (self.measure() * 0.6).max(160.0);
 
         let cell = move |row: usize, column: usize| -> Element<'a, Message> {
             let marks = self.cell_marks(index, row, column);
@@ -1206,24 +564,19 @@ impl App {
                 CellAlign::Center => Horizontal::Center,
                 CellAlign::Right => Horizontal::Right,
             };
-            let mut spec =
-                table_column(cell(0, column), move |row: usize| cell(row, column)).align_x(align);
-            if column + 1 == columns {
-                spec = spec.width(Fill);
-            }
-            spec
+            table_column(cell(0, column), move |row: usize| cell(row, column)).align_x(align)
         });
 
-        container(
-            table(table_columns, 1..data.rows.len())
-                .width(Fill)
-                .padding_x(12.0)
-                .padding_y(8.0)
-                .separator(1.0),
+        hscroll(
+            container(
+                table(table_columns, 1..data.rows.len())
+                    .padding_x(12.0)
+                    .padding_y(8.0)
+                    .separator(1.0),
+            )
+            .style(style_table)
+            .into(),
         )
-        .width(Fill)
-        .style(style_subtle_panel)
-        .into()
     }
 
     /// The styled runs of one table cell: inline bold, italic, code chips,
@@ -1236,7 +589,7 @@ impl App {
         size: f32,
     ) -> Vec<Span<'static, String, Font>> {
         let palette = self.theme.extended_palette();
-        let ink = palette.background.base.text;
+        let t = Tokens::of(&self.theme);
         let chip = Border {
             radius: 4.0.into(),
             ..Default::default()
@@ -1248,9 +601,9 @@ impl App {
                 let style = segment.style;
                 let mut run = span(cell.text[segment.range.clone()].to_string()).font(Font {
                     family: if style.code {
-                        iced::font::Family::Monospace
+                        fonts::CODE.family
                     } else {
-                        Font::DEFAULT.family
+                        fonts::BODY.family
                     },
                     weight: if style.strong || header {
                         iced::font::Weight::Bold
@@ -1262,28 +615,23 @@ impl App {
                     } else {
                         iced::font::Style::Normal
                     },
-                    ..Font::DEFAULT
+                    ..fonts::BODY
                 });
 
                 if style.code {
                     run = run
                         .size(size * 0.9)
-                        .background(Color {
-                            a: 0.55,
-                            ..palette.background.strong.color
-                        })
+                        .background(t.code)
                         .border(chip)
                         .padding(Padding::from([1.0, 4.0]));
                 }
                 if let Some(url) = segment.link {
                     run = run
                         .link(url.to_string())
-                        .color(palette.primary.strong.color)
+                        .color(t.accent_text)
                         .underline(true);
-                } else if style.marker {
-                    run = run.color(palette.primary.base.color);
-                } else if style.strike || style.dim {
-                    run = run.color(Color { a: 0.5, ..ink });
+                } else if style.marker || style.strike || style.dim {
+                    run = run.color(t.ink_secondary);
                 }
                 if style.strike {
                     run = run.strikethrough(true);
@@ -1308,141 +656,148 @@ impl App {
             .collect()
     }
 
+    /// The Markdown source with line numbers. The editor is as tall as its
+    /// text and scrolls with the numbers beside it; the numbers stand on
+    /// the rows measured by [`App::source_layout_for`].
     fn view_source<'a>(&'a self, file: &'a OpenFile) -> Element<'a, Message> {
-        let header = row![
-            column![
-                text(file_name(&file.path)).size(18).font(Font {
-                    weight: iced::font::Weight::Bold,
-                    ..Font::DEFAULT
-                }),
-                text("Read-only Markdown source")
-                    .size(12)
-                    .style(|theme: &Theme| text::Style {
-                        color: Some(Color {
-                            a: 0.58,
-                            ..theme.extended_palette().background.base.text
-                        }),
-                    }),
-            ]
-            .spacing(2),
-            Space::new().width(Fill),
-            badge(format!("{} lines", line_count(&file.content))),
-        ]
-        .align_y(Center);
+        let size = self.source_size();
+        let (gutter_width, text_width) = self.source_widths(file);
+        let layout = self.source_layout_for(file);
 
         let marks = self.source_marks();
-        let mark_refs: Vec<&RenderedSpan> = marks.iter().collect();
+        let spans: Vec<&RenderedSpan> = file.source_spans.iter().chain(&marks).collect();
         let editor = text_editor(&file.editor_content)
             .id(SOURCE_EDITOR_ID)
             .on_action(Message::EditorAction)
-            .font(Font::MONOSPACE)
-            .size(self.font_size * 0.9)
-            .height(Fill)
-            .padding([24, 28])
+            .font(fonts::CODE)
+            .size(size)
+            .line_height(text::LineHeight::Relative(SOURCE_LINE_HEIGHT))
+            .width(text_width)
+            .padding(0)
+            .style(style_source_editor)
             .highlight_with::<SpanHighlighter>(
-                highlight_settings(&file.content, &mark_refs),
+                highlight_settings(&file.content, &spans),
                 span_highlight_format,
             );
 
-        let panel = container(
-            column![header, rule::horizontal(1), editor]
-                .spacing(16)
-                .height(Fill),
+        let gutter = container(
+            text(layout.gutter.clone())
+                .font(fonts::CODE)
+                .size(size)
+                .line_height(text::LineHeight::Relative(SOURCE_LINE_HEIGHT))
+                .wrapping(text::Wrapping::None)
+                .align_x(Horizontal::Right)
+                .width(Fill)
+                .style(text_tertiary),
         )
-        .width(Fill)
-        .height(Fill)
-        .max_width(1040)
-        .padding([22, 24])
-        .style(style_panel);
+        .width(gutter_width)
+        .padding(Padding {
+            right: 16.0,
+            ..Padding::ZERO
+        });
+
+        // The same centred column as the rendered view, on the bare page.
+        let page = container(row![gutter, editor])
+            .center_x(Fill)
+            .padding(Padding {
+                top: 28.0,
+                right: self.page_padding(),
+                bottom: 64.0,
+                left: self.page_padding(),
+            });
 
         zoom_area(
-            container(panel)
+            scrollable(page)
+                .id(SOURCE_SCROLL_ID)
+                .on_scroll(Message::SourceScrolled)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new()
+                        .width(8)
+                        .margin(2)
+                        .scroller_width(6),
+                ))
+                .style(style_scrollable)
                 .width(Fill)
-                .height(Fill)
-                .center_x(Fill)
-                .padding([28, 34]),
+                .height(Fill),
             Message::Zoom,
         )
         .into()
     }
 
     fn view_welcome(&self) -> Element<'_, Message> {
-        let shortcuts = column![
-            shortcut_hint("Ctrl+O", "Open files"),
-            shortcut_hint("Ctrl+B", "Toggle file list"),
-            shortcut_hint("Ctrl+F", "Find in document"),
-            shortcut_hint("F11", "Toggle fullscreen"),
-            shortcut_hint("Ctrl+= / -", "Adjust font size"),
-            shortcut_hint("Ctrl+Scroll", "Zoom the text"),
+        // The bracketed mark from the website.
+        let accent = Tokens::of(&self.theme).accent_text;
+        let mark = rich_text(vec![
+            span("[".to_string()).color(accent),
+            span("readfence".to_string()),
+            span("]".to_string()).color(accent),
+        ] as Vec<Span<'static, String, Font>>)
+        .size(26)
+        .font(fonts::CODE);
+
+        let open = row![
+            button(text("Open a Markdown file").size(14))
+                .on_press(Message::OpenDialog)
+                .style(style_btn_primary)
+                .padding([9, 18]),
+            text(shortcut_label("Mod+O")).size(13).style(text_secondary),
         ]
-        .spacing(10);
+        .spacing(14)
+        .align_y(Center);
 
-        let welcome = container(
-            column![
-                container(text("R").size(24).font(Font {
-                    weight: iced::font::Weight::Bold,
-                    ..Font::DEFAULT
-                }))
-                .center(52)
-                .style(style_badge),
-                text("Readfence").size(46).font(Font {
-                    weight: iced::font::Weight::Bold,
-                    ..Font::DEFAULT
-                }),
-                text("A polished Markdown reading desk with live reload, drag-and-drop opening, source view, and theme-aware presentation.")
-                    .size(16)
-                    .style(|theme: &Theme| text::Style {
-                        color: Some(Color {
-                            a: 0.64,
-                            ..theme.extended_palette().background.base.text
-                        }),
-                    }),
-                row![
-                    button(text("Open Markdown File").size(14))
-                        .on_press(Message::OpenDialog)
-                        .style(style_btn_primary)
-                        .padding([11, 24]),
-                    container(text("Ctrl+O").size(12).font(Font::MONOSPACE))
-                        .padding([8, 12])
-                        .style(style_subtle_panel),
-                ]
-                .spacing(10)
-                .align_y(Center),
-                container(shortcuts)
-                    .width(Fill)
-                    .padding(16)
-                    .style(style_subtle_panel),
-            ]
-            .spacing(18),
-        )
-        .max_width(620)
-        .padding([36, 42])
-        .style(style_panel);
+        let mut welcome = column![
+            mark,
+            open,
+            text("or drop files anywhere in this window")
+                .size(13)
+                .style(text_secondary),
+        ]
+        .spacing(18)
+        .max_width(440);
 
-        container(welcome)
-            .center(Fill)
-            .width(Fill)
-            .height(Fill)
-            .padding(28)
-            .into()
+        // With no status bar on this screen, messages (a file that couldn't
+        // be opened) show here.
+        if let Some(notice) = &self.notice {
+            let error = notice.tone == NoticeTone::Error;
+            welcome = welcome.push(text(notice.text.as_str()).size(13).style(
+                move |theme: &Theme| {
+                    if error {
+                        text_danger(theme)
+                    } else {
+                        text_secondary(theme)
+                    }
+                },
+            ));
+        }
+        if self.default_prompt_visible {
+            welcome = welcome.push(self.view_default_prompt(true));
+        }
+        welcome = welcome.push(
+            button(text("Keyboard shortcuts").size(13))
+                .on_press(Message::OpenSettingsAt(SettingsSection::Shortcuts))
+                .style(style_btn_ghost_dim)
+                .padding([4, 0]),
+        );
+
+        container(welcome).center(Fill).padding(24).into()
     }
 }
 
-pub fn shortcut_hint<'a>(key: &'a str, desc: &'a str) -> Element<'a, Message> {
-    row![
-        container(text(key).size(11).font(Font::MONOSPACE))
-            .padding([4, 9])
-            .style(style_badge),
-        text(desc).size(13),
-    ]
-    .spacing(12)
-    .align_y(Center)
-    .into()
+/// A small uppercase section label.
+pub(crate) fn caption(label: &str) -> Element<'_, Message> {
+    text(label).size(11).font(BOLD).style(text_secondary).into()
 }
 
-fn badge<'a>(label: String) -> Element<'a, Message> {
-    container(text(label).size(11))
-        .padding([5, 10])
+/// A one-pixel line across the width, in the border colour.
+pub(crate) fn divider_h<'a>() -> Element<'a, Message> {
+    container(Space::new().width(Fill).height(1))
+        .style(style_divider)
+        .into()
+}
+
+pub fn shortcut_key<'a>(key: String) -> Element<'a, Message> {
+    container(text(key).size(11).font(fonts::CODE))
+        .padding([4, 9])
         .style(style_badge)
         .into()
 }
@@ -1470,7 +825,7 @@ fn monospace_block_width(text: &str, font_size: f32, h_padding: f32) -> f32 {
     columns as f32 * font_size * 0.62 + h_padding + 12.0
 }
 
-fn monospace_hscroll(content: Element<'_, Message>) -> Element<'_, Message> {
+fn hscroll(content: Element<'_, Message>) -> Element<'_, Message> {
     scrollable(content)
         .direction(scrollable::Direction::Horizontal(
             scrollable::Scrollbar::new()
@@ -1511,75 +866,34 @@ fn image_placeholder<'a>(alt: &str, loading: bool) -> Element<'a, Message> {
         .size(14)
         .font(Font {
             style: iced::font::Style::Italic,
-            ..Font::DEFAULT
+            ..fonts::BODY
         })
-        .style(|theme: &Theme| text::Style {
-            color: Some(Color {
-                a: 0.5,
-                ..theme.extended_palette().background.base.text
-            }),
-        })
+        .style(text_secondary)
         .into()
 }
 
-// Opaque blend of two colors, for tinted surfaces that must cover what is
-// painted beneath them.
-fn mix(base: Color, tint: Color, amount: f32) -> Color {
-    Color {
-        r: base.r + (tint.r - base.r) * amount,
-        g: base.g + (tint.g - base.g) * amount,
-        b: base.b + (tint.b - base.b) * amount,
-        a: 1.0,
-    }
-}
-
-// Keeps the end of a path, which carries the informative components.
-fn truncate_path_tail(value: &str, max_chars: usize) -> String {
-    let count = value.chars().count();
-    if count <= max_chars {
-        value.to_string()
-    } else {
-        let tail: String = value
-            .chars()
-            .skip(count - max_chars.saturating_sub(1))
-            .collect();
-        format!("…{tail}")
-    }
-}
-
-fn truncate_label(value: &str, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
-        value.to_string()
-    } else {
-        let prefix: String = value.chars().take(max_chars.saturating_sub(1)).collect();
-        format!("{}…", prefix.trim_end())
-    }
-}
-
-fn file_name(path: &Path) -> String {
+pub(crate) fn file_name(path: &Path) -> String {
     path.file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("Untitled")
         .to_string()
 }
 
-fn parent_label(path: &Path) -> String {
+/// The name of the folder a file is in.
+pub(crate) fn folder_name(path: &Path) -> String {
     path.parent()
-        .and_then(|parent| parent.to_str())
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
         .unwrap_or("")
         .to_string()
 }
 
-fn word_count(content: &str) -> usize {
+pub(crate) fn word_count(content: &str) -> usize {
     content.split_whitespace().count()
 }
 
-fn reading_time_minutes(content: &str) -> usize {
+pub(crate) fn reading_time_minutes(content: &str) -> usize {
     word_count(content).div_ceil(225).max(1)
-}
-
-fn line_count(content: &str) -> usize {
-    content.lines().count().max(1)
 }
 
 fn rendered_key_binding(key_press: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
@@ -1603,7 +917,7 @@ fn rendered_key_binding(key_press: text_editor::KeyPress) -> Option<text_editor:
 fn block_gap(previous: &RenderedBlockKind, next: &RenderedBlockKind) -> f32 {
     use RenderedBlockKind::{Code, Heading, Image, ListItem, Quote, Rule, Table};
     match (previous, next) {
-        (ListItem, ListItem) => 7.0,
+        (ListItem, ListItem) => 4.0,
         (Quote, Quote) => 6.0,
         (Image { .. }, Image { .. }) => 8.0,
         (Heading(_), Heading(_)) => 18.0,
@@ -1617,39 +931,33 @@ fn block_gap(previous: &RenderedBlockKind, next: &RenderedBlockKind) -> f32 {
 }
 
 fn span_highlight_format(style: &SpanStyle, theme: &Theme) -> highlighter::Format<Font> {
-    let palette = theme.extended_palette();
+    let t = Tokens::of(theme);
 
-    // One accent, spent on structure: links and markers take the theme
-    // accent, frame glyphs and struck text recede, content stays in ink.
-    // Search hits outrank all of it: editors can only recolor text, so the
-    // hit under the search bar goes bold in the accent and the rest take
-    // the warning tone.
+    // The accent is for links; markers and struck text recede into the
+    // secondary ink, content stays in ink. Search hits outrank all of it.
+    // Editors can only recolour text, so hits are coloured rather than
+    // highlighted, and never change weight, which would re-wrap the line.
     let color = if style.current {
-        Some(palette.primary.strong.color)
+        Some(t.danger_text)
     } else if style.search {
-        Some(palette.warning.strong.color)
+        Some(t.warning_text)
     } else if style.link {
-        Some(palette.primary.strong.color)
-    } else if style.marker {
-        Some(palette.primary.base.color)
-    } else if style.strike || style.dim {
-        Some(Color {
-            a: 0.5,
-            ..palette.background.base.text
-        })
+        Some(t.accent_text)
+    } else if style.marker || style.strike || style.dim {
+        Some(t.ink_secondary)
     } else {
         None
     };
 
     // A `Some` font replaces the editor's base font entirely, so only emit
     // one when the span actually changes family, weight, or slant.
-    let font = (style.strong || style.emphasis || style.code || style.current).then_some(Font {
+    let font = (style.strong || style.emphasis || style.code).then_some(Font {
         family: if style.code {
-            iced::font::Family::Monospace
+            fonts::CODE.family
         } else {
-            Font::DEFAULT.family
+            fonts::BODY.family
         },
-        weight: if style.strong || style.current {
+        weight: if style.strong {
             iced::font::Weight::Bold
         } else {
             iced::font::Weight::Normal
@@ -1659,7 +967,7 @@ fn span_highlight_format(style: &SpanStyle, theme: &Theme) -> highlighter::Forma
         } else {
             iced::font::Style::Normal
         },
-        ..Font::DEFAULT
+        ..fonts::BODY
     });
 
     highlighter::Format { color, font }

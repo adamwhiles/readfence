@@ -7,27 +7,29 @@
 
 A clean, modern Markdown viewer built for developers and Linux users. Written in Rust using the [iced](https://iced.rs) GUI library.
 
-![Readfence screenshot](https://readfence.com/screenshot.png?v=0.4.0)
+![Readfence screenshot](https://readfence.com/screenshot.png?v=0.6.0)
 
 ## Features
 
 - **Rendered Markdown by default** — beautifully formatted output with heading hierarchy, real table grids, lists, task lists, GitHub-style alerts, code blocks, inline styling, links, and blockquotes
-- **A reading view that uses the room** — the document fills the window, and wide tables and code blocks scroll horizontally instead of getting cut off
+- **A comfortable reading width** — text sits in a centred column about 85 characters wide that grows with the text size; choose Narrow, Comfortable, Wide or Full under **Aa** in the toolbar or in **Settings → Appearance**. Wide tables and code blocks scroll sideways instead of getting cut off
 - **Image rendering** — local and remote images render in place, including SVG badges at their natural size; broken references degrade to a quiet placeholder
 - **Selectable rendered text** — highlight and copy any portion of the rendered document, including selections that span headings, paragraphs, lists, quotes, and code blocks
-- **Reader-friendly code blocks** — code is presented with a distinct background, monospace typography, language labels, and a dedicated copy action
-- **Source view** — toggle to see raw Markdown at any time
-- **Multi-file sidebar with an outline** — open multiple files and switch between them, jump to any heading from the outline, or hide the sidebar for a distraction-free reading experience
-- **Find in document** — `Ctrl+F` searches the open document with a match count, next/previous stepping, and highlighted hits in both views
-- **Session memory** — the files you had open, the active document, font size, sidebar, view mode, and window size are restored on the next launch
-- **Drag and drop opening** — drop `.md`, `.markdown`, or `.txt` files onto the window to open them instantly
-- **Fullscreen / maximized mode** — one click or `F11` for focused reading
-- **Adjustable font size** — increase or decrease with `Ctrl+=` / `Ctrl+-`, zoom with `Ctrl+scroll`, reset with `Ctrl+0`
-- **Curated theme library** — fifteen themes that all render beautifully, from Nightfly and Dracula to Catppuccin and Kanagawa, with polished light-mode support
-- **Automatic updates** — Readfence checks for new releases at launch and every six hours; a quiet banner offers a one-click install that downloads the release, verifies its checksum, swaps the binary in place, and restarts with your documents reopened
-- **About menu** — see the installed version, check for updates manually, install an available update, or jump to the GitHub page from the toolbar
+- **Reader-friendly code blocks** — code is presented with a distinct background, monospace typography, and a language label and Copy button in the corner
+- **Source view** — toggle to see raw Markdown at any time, with line numbers and light tinting; switching views keeps your place
+- **Multi-file sidebar with an outline** — open multiple files and switch between them, jump to any heading from the outline, which marks the section you're reading, or hide the sidebar for a distraction-free reading experience. Drag its edge to resize it; on narrow windows it opens as a drawer over the page
+- **Document switcher and recent files** — the document name in the toolbar lists open and recent documents, with a filter, and opens files or a whole folder of Markdown files
+- **Find in document** — `Ctrl+F` (`⌘F` on macOS) opens a floating search box with a match count, next/previous stepping, and highlighted hits in both views
+- **Session memory** — the files you had open, the active document, font size, sidebar and its width, view mode, recent files, and window size are restored on the next launch
+- **Drag and drop opening** — drop `.md`, `.markdown`, `.txt` and other Markdown files onto the window to open them instantly
+- **Fullscreen mode** — `F11` (`⌃⌘F` on macOS) for focused reading
+- **Settings** — `Ctrl+,` (`⌘,` on macOS) or **Settings…** in the toolbar's ⋯ menu: default Markdown viewer, session restore, remote images, theme, text size and update checks
+- **Adjustable font size** — increase or decrease with `Ctrl+=` / `Ctrl+-`, zoom with `Ctrl+scroll`, reset with `Ctrl+0` (`⌘` on macOS, where only a mouse wheel zooms so trackpad scrolling can't by accident)
+- **Curated theme library** — fifteen themes that all render beautifully, from Nightfly and Dracula to Catppuccin and Kanagawa, with polished light-mode support. Readfence can follow your system's light or dark appearance, with a theme for each
+- **Automatic updates** — Readfence checks for new releases at launch and every six hours; a quiet banner offers a one-click install that downloads the release, verifies its checksum, swaps it in place (the whole app on macOS), and restarts with your documents reopened
+- **⋯ menu** — copy the document as plain text or Markdown, copy its path, show it in Finder or Explorer, open it in your text editor, check for updates, and see the installed version
 - **Cross-platform** — Windows, Linux, and macOS
-- **Clickable links** — opens URLs in your default system browser
+- **Clickable links** — web links open in your browser, heading links scroll to the section, and links to other Markdown files open in Readfence
 - **Keyboard shortcuts** — full keyboard control for power users
 
 ## Installation
@@ -45,31 +47,33 @@ The MSI is built in the release pipeline with WiX and includes normal Windows in
 
 ### macOS
 
-macOS releases are built for both Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`).
+Readfence is a universal app for Apple Silicon and Intel Macs running macOS 11 or later. It is signed with an Apple Developer ID and notarized by Apple, so it opens without a security warning.
 
-Install the latest release with the generated shell installer:
+Download `Readfence-<version>-macos.dmg` from the [latest release](https://github.com/adamwhiles/readfence/releases/latest), open it, and drag Readfence to Applications.
+
+Or install it from the terminal:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/adamwhiles/readfence/releases/latest/download/readfence-installer.sh | sh
 ```
 
-By default, the installer places `readfence` in `$CARGO_HOME/bin`, or `~/.cargo/bin` if `CARGO_HOME` is not set.
+The installer puts `Readfence.app` in `/Applications` (or `~/Applications` if you can't write there), so it shows up in Launchpad, Spotlight and Finder's **Open With** menu. It also adds a `readfence` command for the terminal. If you installed an earlier version into `~/.cargo/bin`, that command now starts the app. Earlier versions also move themselves into Applications the next time they update.
 
 ### Linux
 
-Linux releases are built for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`.
-
-Install the latest release with the generated shell installer:
+Linux releases are built for `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`. Install with:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/adamwhiles/readfence/releases/latest/download/readfence-installer.sh | sh
 ```
 
-By default, the installer places `readfence` in `$CARGO_HOME/bin`, or `~/.cargo/bin` if `CARGO_HOME` is not set.
+The installer puts `readfence` in `~/.local/bin` (or updates an earlier install in `~/.cargo/bin`) and adds Readfence to your app launcher with a desktop entry and icon.
+
+The installer takes `--version X.Y.Z` to install a specific release and `--prefix DIR` to choose where it goes. When piping, pass them after `sh -s --`.
 
 ### From source
 
-Requires [Rust](https://rustup.rs) 1.85 or later.
+Requires [Rust](https://rustup.rs) 1.88 or later.
 
 ```sh
 git clone https://github.com/adamwhiles/readfence
@@ -79,6 +83,15 @@ cargo build --release
 ```
 
 The binary will be at `target/release/readfence` (or `readfence.exe` on Windows).
+
+On macOS, build the app bundle, DMG and updater zip into `target/macos/` with:
+
+```sh
+packaging/macos/build-app.sh            # universal; needs: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+packaging/macos/build-app.sh --native   # this Mac's architecture only
+```
+
+A bare `target/release/readfence` runs fine for development, but documents opened from Finder only reach the app bundle.
 
 ### Linux build dependencies
 
@@ -93,37 +106,57 @@ mainstream desktop environment ships by default (e.g. `xdg-desktop-portal-gtk`,
 
 ## Usage
 
-Launch Readfence and use the **Open** button (or `Ctrl+O`) to open one or more Markdown files. You can also drag `.md`, `.markdown`, or `.txt` files onto the window to open them directly.
+Launch Readfence and choose **Open a Markdown file** (or press `Ctrl+O`, `⌘O` on macOS) to open one or more Markdown files. **Open Folder…** (`Ctrl+Shift+O`, `⇧⌘O`) opens every Markdown file directly inside a folder. Both are also in the document switcher and the ⋯ menu. You can also drag files onto the window to open them directly. Readfence opens `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, `.mdx` and `.txt` files up to 20 MB.
 
-In rendered view, drag across the document to select exactly the text you need. Selections can cross Markdown block boundaries, and links remain clickable when they are not being selected. `Ctrl+C` copies the selection, `Ctrl+A` selects the whole document, and the **Copy text** action copies the entire rendered document at once.
+In rendered view, drag across the document to select exactly the text you need. Selections can cross Markdown block boundaries, and links remain clickable when they are not being selected. `Ctrl+C` (`⌘C`) copies the selection, `Ctrl+A` (`⌘A`) selects the whole document, and **Copy as Plain Text** in the ⋯ menu copies the entire rendered document at once.
 
-Press `Ctrl+F` to search the open document. The search bar shows how many hits there are, `Enter` or `F3` moves to the next hit, `Shift+Enter` or `Shift+F3` moves back, and `Esc` closes the bar. The sidebar's **Outline** lists the document's headings; click one to jump to that section.
+Press `Ctrl+F` (`⌘F` on macOS) to search the open document. The search box shows how many hits there are, `Enter` or `F3` moves to the next hit, `Shift+Enter` or `Shift+F3` moves back, and `Esc` closes it. The sidebar's **Outline** lists the document's headings; click one to jump to that section.
 
-On launch without any file arguments, Readfence reopens the documents from your last session. Files passed on the command line (or via "Open with") are opened instead.
+At launch Readfence reopens the documents from your last session. Files passed on the command line, double-clicked or opened with "Open with" are added to them and shown first. Turn off **Settings → General → Reopen documents from last time** to start empty instead.
+
+Opening a file while Readfence is already running adds it to that window. macOS always does this; on Windows and Linux it's the **Open files in the existing window** setting, which is on by default.
+
+Clicking a link to a heading (`#install`) scrolls to it. A link to another Markdown file opens it in Readfence, and `guide.md#install` also jumps to that heading. Web and email links open in your browser or mail app. Links to any other local file are shown in Finder, Explorer, or your file manager rather than opened, so a document can't run a program by being clicked. Other link schemes are refused.
 
 ### Keyboard shortcuts
 
-| Shortcut | Action |
-|---|---|
-| `Ctrl+O` | Open file(s) |
-| `Ctrl+B` | Toggle sidebar |
-| `Ctrl+F` | Find in document |
-| `Enter` / `F3` | Next search hit |
-| `Shift+Enter` / `Shift+F3` | Previous search hit |
-| `Esc` | Close the search bar or the About menu |
-| `Ctrl+C` | Copy the current selection |
-| `Ctrl+A` | Select the entire document |
-| `F11` | Toggle fullscreen |
-| `Ctrl+=` | Increase font size |
-| `Ctrl+-` | Decrease font size |
-| `Ctrl+0` | Reset font size |
-| `Ctrl+Scroll` | Zoom the text |
+| macOS | Windows and Linux | Action |
+|---|---|---|
+| `⌘O` | `Ctrl+O` | Open file(s) |
+| `⇧⌘O` | `Ctrl+Shift+O` | Open a folder |
+| `⌘W` | `Ctrl+W` | Close the current document |
+| `⌘B` | `Ctrl+B` | Toggle sidebar |
+| `⌘U` | `Ctrl+U` | Switch between rendered and source view |
+| `⌘F` | `Ctrl+F` | Find in document |
+| `Enter` / `⌘G` | `Enter` / `F3` / `Ctrl+G` | Next search hit |
+| `⇧Enter` / `⇧⌘G` | `Shift+Enter` / `Shift+F3` / `Ctrl+Shift+G` | Previous search hit |
+| `Esc` | `Esc` | Close an open panel, the sidebar drawer, the search box or Settings, or leave fullscreen |
+| `⌘C` | `Ctrl+C` | Copy the current selection |
+| `⌘A` | `Ctrl+A` | Select the entire document |
+| `⌃⌘F` | `F11` | Toggle fullscreen |
+| `⌘=` | `Ctrl+=` | Increase font size |
+| `⌘-` | `Ctrl+-` | Decrease font size |
+| `⌘0` | `Ctrl+0` | Reset font size |
+| `⌘` + scroll | `Ctrl` + scroll | Zoom the text |
+| `⌘,` | `Ctrl+,` | Open Settings |
+
+### Default Markdown viewer
+
+The first time Readfence runs it offers to become the app that opens `.md` and `.markdown` files. Choose **Set as Default** or **Not now**; it won't ask again. You can change it any time in **Settings → General**, which also shows which app opens Markdown files now.
+
+- **macOS** sets the default straight away, for every Markdown file type, and offers to undo it. It needs Readfence to run from the app in Applications.
+- **Linux** uses `xdg-mime`, adding a desktop entry for Readfence first if there isn't one.
+- **Windows** doesn't let apps change defaults themselves. Readfence registers itself for Markdown files and opens **Settings → Default apps** at its entry, where you pick it for `.md`.
+
+### Remote images
+
+Images that a document links to on the web are downloaded, four at a time. Turn off **Settings → General → Load remote images** to read without any network requests; this also stops tracking images. Local images always show.
 
 ### Themes
 
-Select a theme from the dropdown in the toolbar — your choice is remembered across launches. The list is curated so every theme renders beautifully:
+Choose a theme under **Aa** in the toolbar or in **Settings → Appearance**. **Mode** picks System, Light or Dark: Readfence remembers one theme for light and one for dark (Catppuccin Latte and Moonfly to start), and on System it switches between them when your operating system does. Your choices are remembered across launches. The list is curated so every theme renders beautifully:
 
-- **Moonfly** — pitch-dark and focused (the default)
+- **Moonfly** — pitch-dark and focused (the default dark theme)
 - **Dark** / **Light** — iced defaults
 - **Nightfly** — Moonfly's deep navy sibling
 - **Dracula** — the popular dark theme
@@ -172,8 +205,12 @@ Built with the [Elm architecture](https://guide.elm-lang.org/architecture/) patt
 | ✅ **Find in document** | `Ctrl+F` search bar with a match count and highlighted hits in rendered and source view |
 | ✅ **Zoom with Ctrl+scroll** | Scale the text with the scroll wheel while holding Ctrl; `Ctrl+0` resets |
 | ✅ **In-place automatic updates** | Install a new release straight from the update banner — downloaded, checksum-verified, swapped in place, and restarted with your documents reopened |
-| ✅ **About menu** | Installed version, manual update checks, and a link to the GitHub page, right in the toolbar |
-| ✅ **Full-width reading view** | The document fills the window, and wide tables and code blocks scroll horizontally instead of being cut off |
+| ✅ **New toolbar** | Icon toolbar with a document switcher, an **Aa** panel for text and theme, a ⋯ menu, and a floating find box; on macOS it sits in the title bar |
+| ✅ **Recent files in the switcher** | The document switcher lists recently opened files, filtered as you type |
+| ✅ **Open a folder's files** | Open every Markdown file directly inside a folder at once |
+| ✅ **Follow the system theme** | A light and a dark theme, switched with the system's appearance |
+| ✅ **About menu** | Installed version, manual update checks, and a link to the GitHub page, in the ⋯ menu |
+| ✅ **Comfortable reading width** | A centred text column that grows with the text size, adjustable from Narrow to Full; wide tables and code blocks scroll sideways |
 | ✅ **Rendering overhaul** | Aligned tables, real bullets, inline bold/italic/code, task lists, alerts, and a tuned reading rhythm |
 | ✅ **Image rendering** | Local and remote images render in place, including SVG badges at natural size |
 | ✅ **Curated themes + memory** | Fifteen polished themes with proper light-mode support; your choice persists across launches |
@@ -181,19 +218,13 @@ Built with the [Elm architecture](https://guide.elm-lang.org/architecture/) patt
 | ✅ **Auto-reload on file change** | Watches open files and reloads instantly when saved — live preview alongside your editor |
 | ✅ **Drag and drop to open** | Drop Markdown or text files onto the window to open them without using the file dialog |
 | ✅ **Selectable rendered documents** | Select and copy text across rendered block boundaries while retaining clickable links |
-| ✅ **Reader metadata** | Displays word count, line count, and estimated reading time for the open document |
-
-### Up next
-
-| Feature | Description |
-|---|---|
-| **Recent files** | Quickly reopen previously viewed files from a persistent recent files list |
+| ✅ **Reader metadata** | The status bar shows the word count, estimated reading time, and how far through the document you are |
 
 ### On the radar
 
 | Feature | Description |
 |---|---|
-| **Open folder** | Open an entire directory and browse all Markdown files from the sidebar |
+| **Folder browsing** | Open a whole directory as a tree in the sidebar that follows files being added, renamed and removed |
 | **YAML front matter support** | Detect and display front matter (Hugo, Jekyll, Obsidian) cleanly instead of as raw text |
 
 Have a feature request? [Open an issue](https://github.com/adamwhiles/readfence/issues) to discuss it.
@@ -211,3 +242,5 @@ Contributions are welcome. Please open an issue to discuss significant changes b
 ## License
 
 MIT — see [LICENSE](LICENSE) for details.
+
+Readfence bundles the [Inter](https://github.com/rsms/inter) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) typefaces, both under the SIL Open Font License 1.1. Their licenses are in [assets/fonts](assets/fonts).

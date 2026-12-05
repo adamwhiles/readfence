@@ -112,6 +112,9 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       BUILD_MANIFEST_NAME: target/distrib/${{ join(matrix.targets, '-') }}-dist-manifest.json
+      # Windows code signing is configured, or it is not (packaging/windows/SIGNING.md).
+      # Without it the Windows build still ships, unsigned, and its verify step warns.
+      AUTHENTICODE: ${{ secrets.AZURE_CLIENT_ID != '' && vars.AZURE_SIGNING_ACCOUNT != '' }}
     steps:
       - name: enable windows longpaths
         run: |
@@ -203,6 +206,113 @@ jobs:
           # Actually do builds and make zips and whatnot
           dist build ${{ needs.plan.outputs.tag-flag }} --print=linkage --output-format=json ${{ matrix.dist_args }} > dist-manifest.json
           echo "dist ran successfully"
+      # Windows: sign readfence.exe and the MSI with Azure Artifact Signing.
+      # dist compiles readfence.exe and packs it into the zip and the MSI in
+      # one go, so the exe is signed after that first build and dist runs
+      # again to pack the signed copy (cargo has nothing to rebuild). Signing
+      # the MSI changes its bytes, so its checksum is then written again.
+      - name: Find the Windows executable to sign
+        id: windows-exe
+        if: runner.os == 'Windows' && env.AUTHENTICODE == 'true'
+        shell: pwsh
+        run: |
+          $out = "target/x86_64-pc-windows-msvc/dist"
+          $hash = (Get-FileHash "$out/readfence.exe").Hash
+          # cargo links into deps/ and hard-links the result to readfence.exe.
+          # Signing the deps/ copy keeps the signature if the second build
+          # links it again.
+          $built = Get-ChildItem "$out/deps" -Filter 'readfence-*.exe' |
+            Where-Object { (Get-FileHash $_.FullName).Hash -eq $hash } |
+            Select-Object -First 1
+          if (-not $built) { throw "cargo's copy of readfence.exe is not in $out/deps" }
+          Write-Host "to sign: $($built.FullName)"
+          "file=$($built.FullName)" >> $env:GITHUB_OUTPUT
+      - name: Sign readfence.exe (Azure Artifact Signing)
+        if: steps.windows-exe.outputs.file != ''
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files: ${{ steps.windows-exe.outputs.file }}
+          file-digest: SHA256
+          # The certificates last three days; the timestamp keeps the
+          # signature valid after that.
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Pack the signed readfence.exe
+        if: steps.windows-exe.outputs.file != ''
+        shell: pwsh
+        env:
+          SIGNED_EXE: ${{ steps.windows-exe.outputs.file }}
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/dist/readfence.exe"
+          # Remove the name first: it may be a hard link to the signed file.
+          Remove-Item $exe
+          Copy-Item $env:SIGNED_EXE $exe
+          dist build ${{ needs.plan.outputs.tag-flag }} --print=linkage --output-format=json ${{ matrix.dist_args }} > dist-manifest.json
+      - name: Sign the MSI (Azure Artifact Signing)
+        if: steps.windows-exe.outputs.file != ''
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\target\distrib\readfence-x86_64-pc-windows-msvc.msi
+          # Windows shows this as the program name when the installer asks
+          # for permission.
+          description: Readfence
+          description-url: https://github.com/adamwhiles/readfence
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Record the signed MSI's checksum
+        if: steps.windows-exe.outputs.file != ''
+        shell: bash
+        run: |
+          name=readfence-x86_64-pc-windows-msvc.msi
+          hash="$(sha256sum "target/distrib/$name" | cut -d' ' -f1)"
+          printf '%s *%s\n' "$hash" "$name" > "target/distrib/$name.sha256"
+          jq -e --arg name "$name" '.artifacts[$name].checksums.sha256' dist-manifest.json > /dev/null
+          jq --arg name "$name" --arg hash "$hash" '.artifacts[$name].checksums.sha256 = $hash' dist-manifest.json > dist-manifest.tmp
+          mv dist-manifest.tmp dist-manifest.json
+      # Check what actually shipped: the exe inside the zip and inside the
+      # MSI, and the MSI itself.
+      - name: Verify the Authenticode signatures
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = (Resolve-Path "target/distrib/readfence-x86_64-pc-windows-msvc.zip").Path
+          $msi = (Resolve-Path "target/distrib/readfence-x86_64-pc-windows-msvc.msi").Path
+          $check = Join-Path $env:RUNNER_TEMP "signature-check"
+          Expand-Archive $zip "$check\zip" -Force
+          $extract = Start-Process msiexec.exe -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$check\msi`"" -Wait -PassThru
+          if ($extract.ExitCode -ne 0) { throw "msiexec /a failed with exit code $($extract.ExitCode)" }
+          $files = [ordered]@{
+            "readfence.exe in the zip" = (Get-ChildItem "$check\zip" -Recurse -Filter readfence.exe | Select-Object -First 1).FullName
+            "readfence.exe in the MSI" = (Get-ChildItem "$check\msi" -Recurse -Filter readfence.exe | Select-Object -First 1).FullName
+            "the MSI" = $msi
+          }
+          $bad = @()
+          foreach ($label in $files.Keys) {
+            if (-not $files[$label]) { throw "$label is missing" }
+            $sig = Get-AuthenticodeSignature $files[$label]
+            $who = $sig.SignerCertificate.Subject -replace '^CN=([^,]+).*', '$1'
+            Write-Host ("{0,-10} {1,-30} {2}" -f $sig.Status, $who, $label)
+            if ($sig.Status -ne 'Valid' -or -not $sig.TimeStamperCertificate) { $bad += $label }
+          }
+          if ($env:AUTHENTICODE -ne 'true') {
+            Write-Warning "Windows signing is not configured: shipping UNSIGNED. See packaging/windows/SIGNING.md."
+            exit 0
+          }
+          if ($bad) { throw "not validly signed and timestamped: $($bad -join ', ')" }
+          Write-Host "Authenticode OK, timestamped."
       - id: cargo-dist
         name: Post-build
         # We force bash here just because github makes it really hard to get values up
@@ -223,6 +333,15 @@ jobs:
           path: |
             ${{ steps.cargo-dist.outputs.paths }}
             ${{ env.BUILD_MANIFEST_NAME }}
+
+  custom-build-macos-app:
+    needs:
+      - plan
+    if: ${{ needs.plan.outputs.publishing == 'true' || fromJson(needs.plan.outputs.val).ci.github.pr_run_mode == 'upload' }}
+    uses: ./.github/workflows/build-macos-app.yml
+    with:
+      plan: ${{ needs.plan.outputs.val }}
+    secrets: inherit
 
   # Build and package all the platform-agnostic(ish) things
   build-global-artifacts:
@@ -276,10 +395,16 @@ jobs:
       - plan
       - build-local-artifacts
       - build-global-artifacts
+      - custom-build-macos-app
     # Only run if we're "publishing", and only if plan, local and global didn't fail (skipped is fine)
-    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.publishing == 'true' && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success') && (needs.build-local-artifacts.result == 'skipped' || needs.build-local-artifacts.result == 'success') }}
+    if: ${{ always() && needs.plan.result == 'success' && needs.plan.outputs.publishing == 'true' && (needs.build-global-artifacts.result == 'skipped' || needs.build-global-artifacts.result == 'success') && (needs.build-local-artifacts.result == 'skipped' || needs.build-local-artifacts.result == 'success') && (needs.custom-build-macos-app.result == 'skipped' || needs.custom-build-macos-app.result == 'success') }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    # id-token and attestations: for the build provenance step below.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     runs-on: "ubuntu-22.04"
     outputs:
       val: ${{ steps.host.outputs.manifest }}
@@ -325,6 +450,20 @@ jobs:
         run: |
           # Remove the granular manifests
           rm -f artifacts/*-dist-manifest.json
+      # A signed record that each download was built by this workflow from
+      # this repository, checked with `gh attestation verify <file> -R
+      # adamwhiles/readfence`. It is the signature for the Linux builds, which
+      # have no OS code signing, and covers the other downloads too.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: |
+            artifacts/*.tar.xz
+            artifacts/*.tar.gz
+            artifacts/*.zip
+            artifacts/*.msi
+            artifacts/*.dmg
+            artifacts/readfence-installer.sh
       - name: Create GitHub Release
         env:
           PRERELEASE_FLAG: "${{ fromJson(steps.host.outputs.manifest).announcement_is_prerelease && '--prerelease' || '' }}"

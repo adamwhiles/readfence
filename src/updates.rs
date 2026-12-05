@@ -5,6 +5,11 @@
 
 pub const REPO_URL: &str = "https://github.com/adamwhiles/readfence";
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::enclosing_bundle;
+
 const RELEASES_LATEST_URL: &str = "https://github.com/adamwhiles/readfence/releases/latest";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,9 +26,6 @@ pub enum UpdateCheckOutcome {
     Available(UpdateInfo),
     UpToDate,
     Failed,
-    /// Flatpak installs update through the store; pointing those users at
-    /// GitHub downloads would be wrong, so the check is skipped entirely.
-    StoreManaged,
 }
 
 /// The state the updates menu reports; advanced by launch, periodic, and
@@ -35,14 +37,9 @@ pub enum UpdateStatus {
     UpToDate,
     Available,
     Failed,
-    StoreManaged,
 }
 
 pub async fn check_for_updates() -> UpdateCheckOutcome {
-    if std::path::Path::new("/.flatpak-info").exists() {
-        return UpdateCheckOutcome::StoreManaged;
-    }
-
     match tokio::task::spawn_blocking(fetch_latest_release).await {
         Ok(Some(info)) => {
             if is_newer(&info.version, env!("CARGO_PKG_VERSION")) {
@@ -111,23 +108,41 @@ pub async fn install_update(info: UpdateInfo) -> Result<std::path::PathBuf, Stri
 }
 
 fn download_and_install(info: &UpdateInfo) -> Result<std::path::PathBuf, String> {
-    let target = release_target().ok_or("no prebuilt release for this platform")?;
-    let asset = release_asset_name(target);
     let base = format!("{REPO_URL}/releases/download/{}", info.tag);
-
     let agent = ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(300))
         .user_agent(concat!("readfence/", env!("CARGO_PKG_VERSION")))
         .build();
+    let download = |asset: &str| -> Result<Vec<u8>, String> {
+        let archive = fetch_bytes(&agent, &format!("{base}/{asset}"), 256 * 1024 * 1024)?;
+        let checksum = fetch_bytes(&agent, &format!("{base}/{asset}.sha256"), 4096)?;
+        verify_sha256(&archive, &String::from_utf8_lossy(&checksum))?;
+        Ok(archive)
+    };
 
-    let archive = fetch_bytes(&agent, &format!("{base}/{asset}"), 256 * 1024 * 1024)?;
-    let checksum = fetch_bytes(&agent, &format!("{base}/{asset}.sha256"), 4096)?;
-    verify_sha256(&archive, &String::from_utf8_lossy(&checksum))?;
+    // macOS replaces the whole app bundle, migrating a bare binary into
+    // Applications; the relaunch target is the bundle.
+    #[cfg(target_os = "macos")]
+    {
+        let destination = macos::destination()?;
+        let archive = download(macos::APP_ASSET)?;
+        let bare_binary = std::env::current_exe()
+            .ok()
+            .filter(|exe| macos::enclosing_bundle(exe).is_none());
+        macos::install(&archive, &destination, bare_binary.as_deref())?;
+        Ok(destination)
+    }
 
-    let binary = extract_binary(&archive)?;
-    replace_current_exe(&binary)
+    #[cfg(not(target_os = "macos"))]
+    {
+        let target = release_target().ok_or("no prebuilt release for this platform")?;
+        let archive = download(&release_asset_name(target))?;
+        let binary = extract_binary(&archive)?;
+        replace_current_exe(&binary)
+    }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn replace_current_exe(binary: &[u8]) -> Result<std::path::PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|error| format!("couldn't locate the running executable: {error}"))?;
@@ -158,6 +173,7 @@ fn replace_current_exe(binary: &[u8]) -> Result<std::path::PathBuf, String> {
 }
 
 /// The cargo-dist target triple releases are published under.
+#[cfg(not(target_os = "macos"))]
 fn release_target() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
@@ -169,6 +185,7 @@ fn release_target() -> Option<&'static str> {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn release_asset_name(target: &str) -> String {
     let extension = if cfg!(windows) { "zip" } else { "tar.xz" };
     format!("readfence-{target}.{extension}")
@@ -211,7 +228,7 @@ fn verify_sha256(data: &[u8], expected_line: &str) -> Result<(), String> {
 }
 
 /// Pulls the `readfence` binary out of a release `.tar.xz`.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn extract_binary(archive: &[u8]) -> Result<Vec<u8>, String> {
     let mut tarball = Vec::new();
     lzma_rs::xz_decompress(&mut std::io::Cursor::new(archive), &mut tarball)

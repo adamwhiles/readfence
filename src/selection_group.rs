@@ -70,6 +70,48 @@ impl Operation<f32> for LocateBlock {
     }
 }
 
+/// Every rendered block's distance from the top of the document's content,
+/// for working out which section is in view.
+#[derive(Default)]
+pub struct BlockTops {
+    content_top: Option<f32>,
+    offsets: Option<Vec<f32>>,
+}
+
+impl Operation<Vec<f32>> for BlockTops {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<Vec<f32>>)) {
+        operate(self);
+    }
+
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        _bounds: Rectangle,
+        content_bounds: Rectangle,
+        _translation: Vector,
+        _state: &mut dyn operation::Scrollable,
+    ) {
+        if id == Some(&DOCUMENT_SCROLL_ID) {
+            self.content_top = Some(content_bounds.y);
+        }
+    }
+
+    fn custom(&mut self, _id: Option<&Id>, _bounds: Rectangle, state: &mut dyn std::any::Any) {
+        if let Some(offsets) = state.downcast_ref::<BlockOffsets>() {
+            self.offsets = Some(offsets.0.clone());
+        }
+    }
+
+    fn finish(&self) -> Outcome<Vec<f32>> {
+        match (self.content_top, &self.offsets) {
+            (Some(top), Some(offsets)) => {
+                Outcome::Some(offsets.iter().map(|offset| offset - top).collect())
+            }
+            _ => Outcome::None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct SelectionRegion {
     pub block: Option<usize>,
@@ -337,7 +379,11 @@ impl SelectionGroup<'_> {
         };
 
         match event {
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+            // A levitating cursor is over something drawn above the page,
+            // such as the sidebar drawer, which owns the press.
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+                if !cursor.is_levitating() =>
+            {
                 if let Some((block, _, _)) = self.block_at(layout, position) {
                     let state = tree.state.downcast_mut::<State>();
                     state.anchor = Some(block);

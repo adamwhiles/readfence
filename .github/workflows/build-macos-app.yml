@@ -1,0 +1,98 @@
+# Builds Readfence.app, the macOS DMG, the zip the in-app updater downloads,
+# and publishes the installer script, for the release made by release.yml.
+# Called from release.yml as a cargo-dist custom local-artifacts job; files
+# uploaded under an `artifacts-` name are attached to the GitHub Release.
+
+name: Build macOS app
+
+on:
+  workflow_call:
+    inputs:
+      plan:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Readfence.app (universal)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install Rust for both Apple targets
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
+          rustup default stable
+      # With the MACOS_* secrets set (see packaging/macos/SIGNING.md) the app
+      # and DMG are signed with the Developer ID certificate and notarized.
+      # Without them the app is ad-hoc signed, as before.
+      - name: Set up signing and notarization
+        env:
+          CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          if [ -z "$CERTIFICATE_P12" ]; then
+            echo "::warning::No MACOS_CERTIFICATE_P12 secret: the app will be ad-hoc signed and not notarized"
+            exit 0
+          fi
+          for name in CERTIFICATE_PASSWORD NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER; do
+            if [ -z "$(printenv "$name")" ]; then
+              echo "::error::The signing certificate is set but the secret for $name is missing"
+              exit 1
+            fi
+          done
+          keychain="$RUNNER_TEMP/readfence-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          printf '%s' "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / { print $2; exit }')"
+          if [ -z "$identity" ]; then
+            echo "::error::MACOS_CERTIFICATE_P12 holds no Developer ID Application certificate"
+            exit 1
+          fi
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary-key.p8"
+          {
+            echo "MACOS_KEYCHAIN=$keychain"
+            echo "MACOS_SIGN_IDENTITY=$identity"
+            echo "MACOS_NOTARY_KEY=$RUNNER_TEMP/notary-key.p8"
+            echo "MACOS_NOTARY_KEY_ID=$NOTARY_KEY_ID"
+            echo "MACOS_NOTARY_ISSUER=$NOTARY_ISSUER"
+          } >> "$GITHUB_ENV"
+      - name: Build Readfence.app, DMG and zip
+        env:
+          CARGO_PROFILE: dist
+        run: packaging/macos/build-app.sh
+      - name: Remove the signing keychain
+        if: always()
+        run: |
+          [ -n "${MACOS_KEYCHAIN:-}" ] && security delete-keychain "$MACOS_KEYCHAIN" || true
+          rm -f "$RUNNER_TEMP/notary-key.p8"
+      - name: Add the installer script
+        run: |
+          cp packaging/install.sh target/macos/readfence-installer.sh
+          cd target/macos
+          shasum -a 256 -b readfence-installer.sh > readfence-installer.sh.sha256
+      - name: Upload
+        uses: actions/upload-artifact@v6
+        with:
+          name: artifacts-build-macos-app
+          if-no-files-found: error
+          path: |
+            target/macos/*.zip
+            target/macos/*.dmg
+            target/macos/*.sha256
+            target/macos/readfence-installer.sh

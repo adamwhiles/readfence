@@ -1,10 +1,11 @@
 [package]
 name = "readfence"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
+rust-version = "1.88"
 description = "A clean, modern Markdown viewer for developers"
 authors = ["SignalPeak Media LLC"]
-license = "MIT"
+license = "MIT AND OFL-1.1"
 repository = "https://github.com/adamwhiles/readfence"
 homepage = "https://readfence.com"
 keywords = ["markdown", "viewer", "developer-tools", "iced"]
@@ -31,14 +32,27 @@ tokio = { version = "1", features = ["fs", "time"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 dirs = "6"
 ureq = { version = "2", default-features = false, features = ["tls"] }
-# Self-update: decode the release archive and swap the running executable.
+# Self-update: verify the downloaded release.
+sha2 = "0.10"
+
+# Self-update elsewhere swaps the running executable; macOS swaps the
+# whole app bundle instead (see src/updates/macos.rs).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+self-replace = "1"
+
+# The Linux release is a .tar.xz.
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 lzma-rs = "0.3"
 tar = "0.4"
-sha2 = "0.10"
-self-replace = "1"
 
 [target.'cfg(windows)'.dependencies]
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+# The open-documents Apple Event and the native menu bar.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSBundle", "NSGeometry", "NSNotification", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow", "NSWorkspace"] }
 
 # The profile that 'dist' will build with
 [profile.dist]
