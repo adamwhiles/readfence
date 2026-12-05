@@ -174,7 +174,9 @@ mod tests {
             let _ = sender.send(paths);
         });
 
-        let paths = vec![PathBuf::from("/docs/a.md"), PathBuf::from("/docs/b c.md")];
+        // Absolute on every platform, so they arrive unchanged ("/docs/a.md"
+        // would gain a drive letter on Windows).
+        let paths = vec![dir.join("a.md"), dir.join("b c.md")];
         assert!(hand_off_via(&file, &paths));
         assert_eq!(
             receiver.recv_timeout(Duration::from_secs(2)).unwrap(),

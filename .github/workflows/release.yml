@@ -217,14 +217,15 @@ jobs:
         shell: pwsh
         run: |
           $out = "target/x86_64-pc-windows-msvc/dist"
-          $hash = (Get-FileHash "$out/readfence.exe").Hash
-          # cargo links into deps/ and hard-links the result to readfence.exe.
-          # Signing the deps/ copy keeps the signature if the second build
-          # links it again.
-          $built = Get-ChildItem "$out/deps" -Filter 'readfence-*.exe' |
+          $hash = (Get-FileHash "$out/readfence.exe" -ErrorAction Stop).Hash
+          # cargo links readfence-<hash>.exe in its build folder (deps/, or
+          # build/readfence/<hash>/out/ in newer cargo) and copies or
+          # hard-links it to readfence.exe. Signing that copy keeps the
+          # signature if the second build copies it again.
+          $built = Get-ChildItem $out -Recurse -Filter 'readfence-*.exe' |
             Where-Object { (Get-FileHash $_.FullName).Hash -eq $hash } |
             Select-Object -First 1
-          if (-not $built) { throw "cargo's copy of readfence.exe is not in $out/deps" }
+          if (-not $built) { throw "cargo's copy of readfence.exe is not under $out" }
           Write-Host "to sign: $($built.FullName)"
           "file=$($built.FullName)" >> $env:GITHUB_OUTPUT
       - name: Sign readfence.exe (Azure Artifact Signing)

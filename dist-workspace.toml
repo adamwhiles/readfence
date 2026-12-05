@@ -24,3 +24,7 @@ install-updater = false
 # release.yml is edited by hand to add the macOS app job; dist 0.31 is not
 # installed locally to regenerate it.
 allow-dirty = ["ci", "msi"]
+
+# GitHub retired the macos-14 runner that dist 0.31 picks for Apple Silicon.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
