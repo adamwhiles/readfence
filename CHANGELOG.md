@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.1 - 2026-12-06
+
+### Fixes
+
+- An image Readfence can't draw, such as a corrupt file or a video linked as an image, now shows its alt text as a placeholder instead of an empty gap. This applies to local and remote images
+- Quotes inside quotes are indented with one bar per level, so nesting is visible
+- Footnotes work: references become numbered links ([1], [2], …) in the order they appear, the notes move to the end of the document under a rule, and each note has a ↩ link back to where it was referenced
+- A code block's language label and Copy button no longer cover a long first line; the code starts below them when it would reach that far
+
 ## 0.6.0 - 2026-12-05
 
 ### A real Mac app

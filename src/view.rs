@@ -367,23 +367,39 @@ impl App {
                     .spacing(8)
                     .into(),
                     RenderedBlockKind::ListItem => self.view_list_item(block, editor.into()),
-                    // A quiet bar beside the quote. An opaque inner panel
-                    // over a coloured outer one exposes a 3px strip as the
-                    // bar; a Fill-height bar widget would blow up inside the
-                    // scrollable's unbounded layout.
-                    RenderedBlockKind::Quote => container(
-                        container(editor)
+                    // A quiet bar beside the quote, one per nesting level.
+                    // An opaque inner panel over a coloured outer one
+                    // exposes a 3px strip as the bar; a Fill-height bar
+                    // widget would blow up inside the scrollable's unbounded
+                    // layout.
+                    RenderedBlockKind::Quote => {
+                        let mut quoted: Element<'_, Message> = container(editor)
                             .width(Fill)
                             .padding([2, 14])
-                            .style(style_quote_inner),
-                    )
-                    .width(Fill)
-                    .padding(Padding {
-                        left: 3.0,
-                        ..Padding::ZERO
-                    })
-                    .style(style_quote_bar)
-                    .into(),
+                            .style(style_quote_inner)
+                            .into();
+                        for level in 0..block.quote_depth.max(1) {
+                            if level > 0 {
+                                quoted = container(quoted)
+                                    .width(Fill)
+                                    .padding(Padding {
+                                        left: 11.0,
+                                        ..Padding::ZERO
+                                    })
+                                    .style(style_quote_inner)
+                                    .into();
+                            }
+                            quoted = container(quoted)
+                                .width(Fill)
+                                .padding(Padding {
+                                    left: 3.0,
+                                    ..Padding::ZERO
+                                })
+                                .style(style_quote_bar)
+                                .into();
+                        }
+                        quoted
+                    }
                     _ => editor.into(),
                 }
             }
@@ -443,6 +459,20 @@ impl App {
         block: &'a RenderedBlock,
     ) -> Element<'a, Message> {
         let code_size = self.font_size * 0.85;
+        // The language and Copy button float over the top-right corner. When
+        // the first line would run underneath them, start the code below
+        // them instead, so they never cover it (wide lines scroll sideways
+        // under that corner).
+        let tools_width = language.map_or(0.0, |language| {
+            language.chars().count() as f32 * 11.0 * 0.62 + 8.0
+        }) + 90.0;
+        let first_line = block.text.lines().next().unwrap_or_default();
+        let top =
+            if monospace_block_width(first_line, code_size, 32.0) > self.measure() - tools_width {
+                38.0
+            } else {
+                12.0
+            };
         let code_view = text_editor(&block.content)
             .on_action(move |action| Message::RenderedBlockAction(index, action))
             .key_binding(rendered_key_binding)
@@ -451,7 +481,12 @@ impl App {
             .line_height(text::LineHeight::Relative(1.5))
             .wrapping(text::Wrapping::None)
             .width(monospace_block_width(&block.text, code_size, 32.0))
-            .padding([12, 16])
+            .padding(Padding {
+                top,
+                right: 16.0,
+                bottom: 12.0,
+                left: 16.0,
+            })
             .style(style_selectable_code)
             .highlight_with::<SpanHighlighter>(
                 block.span_highlights(&self.block_marks(index)),

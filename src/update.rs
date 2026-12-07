@@ -1,7 +1,7 @@
 use crate::app::{
     App, DEFAULT_FONT_SIZE, DefaultAction, LocalImage, MAX_FONT_SIZE, MAX_REMOTE_DOWNLOADS,
     MIN_FONT_SIZE, Notice, NoticeTone, OpenFile, Popover, RemoteImage, SIDEBAR_HANDLE, SIDEBAR_MAX,
-    SIDEBAR_MIN, ViewMode, looks_like_svg, svg_dimensions,
+    SIDEBAR_MIN, ViewMode, looks_like_svg, raster_dimensions, svg_dimensions,
 };
 use crate::default_app;
 use crate::files::{
@@ -868,7 +868,10 @@ impl App {
                         },
                         None => RemoteImage::Failed,
                     },
-                    Some(bytes) => RemoteImage::Raster(image::Handle::from_bytes(bytes)),
+                    Some(bytes) if raster_dimensions(&bytes).is_some() => {
+                        RemoteImage::Raster(image::Handle::from_bytes(bytes))
+                    }
+                    Some(_) => RemoteImage::Failed,
                     None => RemoteImage::Failed,
                 };
                 self.remote_images.insert(url, loaded);
@@ -1308,6 +1311,12 @@ impl App {
                     .into_iter()
                     .find(|(_, candidate)| candidate == anchor)
                     .map(|(index, _)| index)
+                    // Footnotes and their references carry their own anchors.
+                    .or_else(|| {
+                        file.rendered_blocks
+                            .iter()
+                            .position(|block| block.anchors.iter().any(|a| a == anchor))
+                    })
             });
         match block {
             Some(index) if self.view_mode == ViewMode::Rendered => scroll_to_block(index, 0.0),

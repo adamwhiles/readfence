@@ -19,6 +19,12 @@ pub struct RenderedBlock {
     /// The source line (from 0) the block starts on, so a reading position
     /// carries over between the rendered and source views.
     pub source_line: usize,
+    /// For quotes: how deeply nested, 1 for a top-level quote. Each level
+    /// draws its own bar.
+    pub quote_depth: usize,
+    /// Link targets that aren't headings: `fn-<label>` on a footnote,
+    /// `fnref-<label>` on the block holding its first reference.
+    pub anchors: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +124,8 @@ impl RenderedBlock {
             spans,
             list: None,
             source_line: 0,
+            quote_depth: 0,
+            anchors: Vec::new(),
         }
     }
 
@@ -400,6 +408,13 @@ pub fn rendered_blocks(markdown: &str, base_dir: &Path) -> Vec<RenderedBlock> {
     let mut table: Option<TableBuilder> = None;
     let mut in_metadata = false;
     let mut open_images: Vec<(usize, String)> = Vec::new();
+    // Footnotes are numbered in order of first reference, like GitHub, and
+    // their definitions are moved to the end of the document.
+    let mut footnote_numbers: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut footnotes: Vec<(String, Vec<RenderedBlock>)> = Vec::new();
+    let mut footnote_start: Option<(String, usize)> = None;
+    let mut reference_anchors: Vec<String> = Vec::new();
 
     for (event, range) in parser {
         match &event {
@@ -743,9 +758,27 @@ pub fn rendered_blocks(markdown: &str, base_dir: &Path) -> Vec<RenderedBlock> {
                 text.push(' ');
             }
             Event::FootnoteReference(label) => {
-                text.push('[');
-                text.push_str(&label);
-                text.push(']');
+                let key = label.to_lowercase();
+                let next = footnote_numbers.len() + 1;
+                let number = *footnote_numbers.entry(key.clone()).or_insert_with(|| {
+                    reference_anchors.push(format!("fnref-{key}"));
+                    next
+                });
+                let start = text.len();
+                text.push_str(&format!("[{number}]"));
+                spans.push(RenderedSpan {
+                    range: start..text.len(),
+                    kind: SpanKind::Link(format!("#fn-{key}")),
+                });
+            }
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                footnote_start = Some((label.to_lowercase(), blocks.len()));
+            }
+            Event::End(TagEnd::FootnoteDefinition) => {
+                if let Some((label, start)) = footnote_start.take() {
+                    let note = blocks.split_off(start.min(blocks.len()));
+                    footnotes.push((label, note));
+                }
             }
             Event::InlineHtml(html) => {
                 let tag = html.trim();
@@ -764,8 +797,18 @@ pub fn rendered_blocks(markdown: &str, base_dir: &Path) -> Vec<RenderedBlock> {
             Event::Start(_) | Event::End(_) => {}
         }
         let line = line_of(&line_starts, block_start);
+        // A footnote definition just ended may have taken blocks away.
+        let before = before.min(blocks.len());
         for block in &mut blocks[before..] {
             block.source_line = line;
+            if block.kind == RenderedBlockKind::Quote {
+                block.quote_depth = quote_depth.max(1);
+            }
+        }
+        if blocks.len() > before
+            && let Some(block) = blocks.last_mut()
+        {
+            block.anchors.append(&mut reference_anchors);
         }
     }
 
@@ -775,8 +818,76 @@ pub fn rendered_blocks(markdown: &str, base_dir: &Path) -> Vec<RenderedBlock> {
     for block in &mut blocks[before..] {
         block.source_line = line;
     }
+    if let Some(block) = blocks.last_mut() {
+        block.anchors.append(&mut reference_anchors);
+    }
+    append_footnotes(&mut blocks, footnotes, &footnote_numbers);
 
     blocks
+}
+
+/// Puts the footnote definitions at the end, after a rule, numbered in
+/// reference order, each with a ↩ link back to where it was first cited.
+fn append_footnotes(
+    blocks: &mut Vec<RenderedBlock>,
+    mut footnotes: Vec<(String, Vec<RenderedBlock>)>,
+    numbers: &std::collections::HashMap<String, usize>,
+) {
+    if footnotes.is_empty() {
+        return;
+    }
+    // Referenced notes in number order, then any unreferenced ones in the
+    // order they were written (the sort is stable).
+    footnotes.sort_by_key(|(label, _)| numbers.get(label).copied().unwrap_or(usize::MAX));
+    // Moved to the end, the notes take the last source line, so mapping
+    // a reading position between the views stays in order.
+    let last_line = blocks
+        .iter()
+        .map(|block| block.source_line)
+        .max()
+        .unwrap_or(0);
+    let start = blocks.len();
+    blocks.push(RenderedBlock::new(
+        RenderedBlockKind::Rule,
+        "---".to_string(),
+        Vec::new(),
+    ));
+    let mut unreferenced = numbers.len();
+    for (label, mut note) in footnotes {
+        let number = numbers.get(&label).copied().unwrap_or_else(|| {
+            unreferenced += 1;
+            unreferenced
+        });
+        let (mut text, mut spans) = match note.first() {
+            Some(first) if first.kind == RenderedBlockKind::Paragraph => {
+                let first = note.remove(0);
+                (first.text, first.spans)
+            }
+            _ => (String::new(), Vec::new()),
+        };
+        if numbers.contains_key(&label) {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            let back = text.len();
+            text.push('\u{21a9}');
+            spans.push(RenderedSpan {
+                range: back..text.len(),
+                kind: SpanKind::Link(format!("#fnref-{label}")),
+            });
+        }
+        let mut item = RenderedBlock::new(RenderedBlockKind::ListItem, text, spans);
+        item.list = Some(ListMarker {
+            depth: 0,
+            marker: format!("{number}."),
+        });
+        item.anchors.push(format!("fn-{label}"));
+        blocks.push(item);
+        blocks.extend(note);
+    }
+    for block in &mut blocks[start..] {
+        block.source_line = last_line;
+    }
 }
 
 /// Byte offsets where each line of `text` starts.
@@ -1445,5 +1556,68 @@ mod tests {
             selectable_text(&blocks),
             "1. First bold\n  Second paragraph\n2. Next"
         );
+    }
+
+    #[test]
+    fn nested_quotes_know_their_depth() {
+        let blocks =
+            rendered_blocks("> outer\n>\n> > inner\n>\n> outer again\n\n> [!NOTE]\n> alert");
+        let quotes: Vec<(&str, usize)> = blocks
+            .iter()
+            .filter(|block| block.kind == RenderedBlockKind::Quote)
+            .map(|block| (block.text.as_str(), block.quote_depth))
+            .collect();
+        assert_eq!(
+            quotes,
+            [
+                ("outer", 1),
+                ("inner", 2),
+                ("outer again", 1),
+                ("NOTE", 1),
+                ("alert", 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn footnotes_are_numbered_linked_and_moved_to_the_end() {
+        let blocks = rendered_blocks(
+            "Second[^b] then first[^a], again[^b].\n\n[^a]: Note A.\n[^b]: Note B.\n[^unused]: Never cited.\n\nAfter.",
+        );
+        let texts: Vec<&str> = blocks.iter().map(|block| block.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Second[1] then first[2], again[1].",
+                "After.",
+                "---",
+                "Note B. \u{21a9}",
+                "Note A. \u{21a9}",
+                "Never cited.",
+            ]
+        );
+        // References link down to their notes; the citing paragraph carries
+        // the anchors the notes link back to.
+        assert!(
+            blocks[0].spans.iter().any(
+                |span| span.range == (6..9) && span.kind == SpanKind::Link("#fn-b".to_string())
+            )
+        );
+        assert_eq!(blocks[0].anchors, ["fnref-b", "fnref-a"]);
+        let markers: Vec<&str> = blocks[3..]
+            .iter()
+            .map(|block| block.list.as_ref().unwrap().marker.as_str())
+            .collect();
+        assert_eq!(markers, ["1.", "2.", "3."]);
+        assert_eq!(blocks[3].anchors, ["fn-b"]);
+        assert!(
+            blocks[3]
+                .spans
+                .iter()
+                .any(|span| span.kind == SpanKind::Link("#fnref-b".to_string()))
+        );
+        // The notes keep the views' line mapping in order.
+        let lines: Vec<usize> = blocks.iter().map(|block| block.source_line).collect();
+        assert!(lines.windows(2).all(|pair| pair[0] <= pair[1]), "{lines:?}");
     }
 }

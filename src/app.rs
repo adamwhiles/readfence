@@ -212,6 +212,7 @@ pub enum LocalImage {
         handle: svg::Handle,
         size: Option<(f32, f32)>,
     },
+    /// Missing, or not an image Readfence can draw; shown as its alt text.
     Missing,
 }
 
@@ -229,7 +230,7 @@ impl LocalImage {
                 },
                 Err(_) => Self::Missing,
             }
-        } else if path.is_file() {
+        } else if path.is_file() && raster_dimensions_of_file(path).is_some() {
             Self::Raster(image::Handle::from_path(path))
         } else {
             Self::Missing
@@ -246,6 +247,26 @@ pub enum RemoteImage {
         height: f32,
     },
     Failed,
+}
+
+/// The size of a raster image, read from its header only. `None` when the
+/// file isn't an image in a format Readfence can draw (a text file named
+/// `.png`, a video), so it gets a placeholder instead of an empty gap.
+pub fn raster_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    ::image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
+fn raster_dimensions_of_file(path: &Path) -> Option<(u32, u32)> {
+    ::image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
 }
 
 pub fn looks_like_svg(bytes: &[u8]) -> bool {
@@ -882,7 +903,7 @@ pub fn fullscreen_shortcut_label() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{App, Popover, platform_shortcut_label, shortcut};
+    use super::{App, Popover, platform_shortcut_label, raster_dimensions, shortcut};
     use crate::settings::ThemeMode;
     use iced::Theme;
 
@@ -965,5 +986,20 @@ mod tests {
         assert!(shortcut(&Key::Character("o".into()), Modifiers::empty(), true).is_none());
         // Copy is left to a focused text widget that already handled it.
         assert!(shortcut(&Key::Character("c".into()), command, false).is_none());
+    }
+
+    #[test]
+    fn only_real_images_count_as_raster() {
+        let mut png = Vec::new();
+        ::image::RgbaImage::new(3, 2)
+            .write_to(
+                &mut std::io::Cursor::new(&mut png),
+                ::image::ImageFormat::Png,
+            )
+            .unwrap();
+        assert_eq!(raster_dimensions(&png), Some((3, 2)));
+        assert_eq!(raster_dimensions(b"text pretending to be a PNG"), None);
+        assert_eq!(raster_dimensions(&png[..20]), None);
+        assert_eq!(raster_dimensions(b""), None);
     }
 }
